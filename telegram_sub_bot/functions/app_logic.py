@@ -460,3 +460,100 @@ async def scheduled_maintenance(now: Optional[dt.datetime] = None) -> dict:
     except Exception as exc:
         logger.warning("تعذر التحقق من Webhook تليجرام: %s", exc)
     return result
+
+
+# ---------------------------------------------------------------------------
+# صفحة الدفع المباشر (Telegram WebApp): زر الباقة يفتحها -> فاتورة -> ميسر فوراً
+# ---------------------------------------------------------------------------
+
+WEBAPP_INIT_MAX_AGE = 24 * 3600  # ثانية: بيانات تليجرام أقدم من كذا مرفوضة
+
+
+def verify_webapp_init_data(init_data: str, bot_token: Optional[str] = None,
+                            now: Optional[float] = None) -> Optional[dict]:
+    """
+    يتحقق من توقيع تليجرام على initData (حسب توثيق Telegram WebApps) ويرجع بيانات المستخدم،
+    أو None إن كان التوقيع خاطئاً/منتهياً. بدون هذا يقدر أي أحد ينشئ فواتير باسم غيره.
+    """
+    import hashlib
+    import time
+    from urllib.parse import parse_qsl
+
+    token = bot_token or settings.BOT_TOKEN
+    if not init_data or not token or len(init_data) > 4096:
+        return None
+    try:
+        pairs = dict(parse_qsl(init_data, keep_blank_values=True, strict_parsing=True))
+    except ValueError:
+        return None
+    received = pairs.pop("hash", "")
+    if not received:
+        return None
+    check = "\n".join(f"{k}={pairs[k]}" for k in sorted(pairs))
+    secret = hmac.new(b"WebAppData", token.encode(), hashlib.sha256).digest()
+    expected = hmac.new(secret, check.encode(), hashlib.sha256).hexdigest()
+    if not hmac.compare_digest(expected, received):
+        return None
+    try:
+        auth_date = int(pairs.get("auth_date", "0"))
+        user = json.loads(pairs.get("user", ""))
+    except (ValueError, TypeError):
+        return None
+    if (now or time.time()) - auth_date > WEBAPP_INIT_MAX_AGE or not isinstance(user, dict):
+        return None
+    if not isinstance(user.get("id"), int) or user.get("is_bot"):
+        return None
+    return user
+
+
+async def webapp_pay(init_data: str, group_raw, plan_key) -> tuple[int, dict]:
+    user = verify_webapp_init_data(init_data)
+    if user is None:
+        return 403, {"error": "افتح الاشتراك من زر الباقة داخل البوت."}
+    try:
+        group_id = int(str(group_raw))
+    except (TypeError, ValueError):
+        return 400, {"error": "طلب غير صالح، أعد المحاولة من زر الاشتراك في القروب."}
+    if group_id == bot_handlers.CODE_GROUP_ID or not isinstance(plan_key, str) or not 0 < len(plan_key) <= 40:
+        return 400, {"error": "طلب غير صالح، أعد المحاولة من زر الاشتراك في القروب."}
+    name = " ".join(x for x in (user.get("first_name"), user.get("last_name")) if x)[:100]
+    ok, result = await bot_handlers.create_payment(
+        group_id, plan_key, {"id": user["id"], "name": name, "username": user.get("username")}
+    )
+    if not ok:
+        return 400, {"error": result}
+    return 200, {"url": result}
+
+
+PAY_PAGE_HTML = """<!DOCTYPE html>
+<html lang="ar" dir="rtl"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>الدفع</title>
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<style>
+body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;
+font-family:system-ui,-apple-system,"Segoe UI",Tahoma,sans-serif;background:var(--tg-theme-bg-color,#17212b);
+color:var(--tg-theme-text-color,#fff);text-align:center;padding:24px;box-sizing:border-box}
+.spin{width:42px;height:42px;border:4px solid rgba(127,127,127,.3);border-top-color:#3b82f6;border-radius:50%;
+margin:0 auto 18px;animation:s 1s linear infinite}@keyframes s{to{transform:rotate(360deg)}}
+#msg{font-size:17px;line-height:1.7;white-space:pre-line}
+</style></head><body><div><div class="spin" id="sp"></div><div id="msg">جاري فتح صفحة الدفع…</div></div>
+<script>
+(function(){
+  var tg = window.Telegram && Telegram.WebApp;
+  var msg = document.getElementById("msg"), sp = document.getElementById("sp");
+  function fail(t){ sp.style.display = "none"; msg.textContent = t; }
+  if (tg) { tg.ready(); tg.expand(); }
+  if (!tg || !tg.initData) { fail("افتح الاشتراك من زر الباقة داخل البوت."); return; }
+  var q = new URLSearchParams(location.search);
+  fetch("/api/pay", {method: "POST", headers: {"Content-Type": "application/json"},
+    body: JSON.stringify({initData: tg.initData, g: q.get("g"), p: q.get("p")})})
+    .then(function(r){ return r.json(); })
+    .then(function(d){
+      if (d && d.url && d.url.indexOf("https://") === 0) { location.replace(d.url); }
+      else { fail((d && d.error) || "حدث خطأ، حاول مرة ثانية."); }
+    })
+    .catch(function(){ fail("تعذر الاتصال، تأكد من الإنترنت وحاول مرة ثانية."); });
+})();
+</script></body></html>
+"""

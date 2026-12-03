@@ -236,6 +236,22 @@ async def subscription_dates(req: Request) -> Response:
     })
 
 
+async def pay_page(_req: Request) -> Response:
+    """صفحة تُفتح داخل تليجرام عند الضغط على أي باقة: تنشئ الفاتورة وتحوّل لميسر مباشرة."""
+    return HTMLResponse(app_logic.PAY_PAGE_HTML, headers={"Cache-Control": "no-store"})
+
+
+async def pay_api(req: Request) -> Response:
+    try:
+        payload = await req.json()
+    except Exception:
+        payload = None
+    if not isinstance(payload, dict) or not isinstance(payload.get("initData"), str):
+        return JSONResponse({"error": "طلب غير صالح"}, status_code=400)
+    status, body = await app_logic.webapp_pay(payload["initData"], payload.get("g"), payload.get("p"))
+    return JSONResponse(body, status_code=status, headers={"Cache-Control": "no-store"})
+
+
 async def setup_webhook(_req: Request) -> Response:
     try:
         return JSONResponse(await app_logic.ensure_webhook())
@@ -256,6 +272,8 @@ app = Starlette(
         Route("/api/setup-webhook", setup_webhook),
         Route("/api/admin/users", admin_users, methods=["POST", "OPTIONS"]),
         Route("/files/{kind:str}.json", subscription_dates, methods=["GET"]),
+        Route("/pay", pay_page, methods=["GET"]),
+        Route("/api/pay", pay_api, methods=["POST"]),
     ],
     lifespan=lifespan,
 )

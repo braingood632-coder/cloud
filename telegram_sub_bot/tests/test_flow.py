@@ -204,7 +204,8 @@ async def test_full_flow(monkeypatch):
     await bot_handlers.start_command(upd, make_ctx([f"sub_{GROUP_ID}"]))
     assert "قم باختيار إحدى باقات الاشتراك" in upd.effective_message.reply_text.call_args.kwargs["text"]
     kb = str(upd.effective_message.reply_text.call_args.kwargs["reply_markup"].to_dict())
-    assert f"plan|{GROUP_ID}|plan_3m" in kb and "50 ريال" in kb  # السعر الافتراضي
+    assert f"/pay?g={GROUP_ID}&p=plan_3m" in kb and "web_app" in kb and "50 ريال" in kb  # يفتح الدفع مباشرة
+    assert "callback_data" not in kb
     # بدون زر القروب: لا اشتراك، يُطلب منه الدخول من القروب (حتى لو كان عضواً)
     upd = make_update(MEMBER_TG, chat_type=ChatType.PRIVATE, chat_id=MEMBER_TG)
     await bot_handlers.start_command(upd, make_ctx([], admins))
@@ -325,7 +326,7 @@ async def test_full_flow(monkeypatch):
     upd.effective_message.text = db.format_redeem_code(code1).lower()
     ctx = make_ctx(members=admins)
     await bot_handlers.guard_group_messages(upd, ctx)
-    upd.effective_message.delete.assert_not_awaited()
+    upd.effective_message.delete.assert_awaited_once()
     assert "تم تفعيل اشتراكك" in ctx.bot.send_message.call_args.kwargs["text"]
     sub = db.db().collection("subscriptions").document(inv_code).get().to_dict()
     assert sub["status"] == "active" and sub["groupId"] == GROUP_ID and sub["ownerUid"] == owner_uid
@@ -488,7 +489,7 @@ async def test_full_flow(monkeypatch):
     upd.effective_message.text = "gfta-2345"
     ctx = make_ctx(members=admins)
     await bot_handlers.guard_group_messages(upd, ctx)
-    upd.effective_message.delete.assert_not_awaited()
+    upd.effective_message.delete.assert_awaited_once()
     assert "تم تفعيل اشتراكك" in ctx.bot.send_message.call_args.kwargs["text"]
     gs = db.db().collection("subscriptions").document(f"gift_{gift}").get().to_dict()
     assert gs["amount"] == 0 and gs["planDays"] == 14 and gs["telegramUserId"] == 777 and 13 <= (gs["endDate"] - db.utcnow()).days <= 14
@@ -502,6 +503,47 @@ async def test_full_flow(monkeypatch):
     ctx = make_ctx(members=admins)
     await bot_handlers.guard_group_messages(upd, ctx)
     assert "مستخدم مسبقاً" in ctx.bot.send_message.call_args.kwargs["text"]
+
+    # --- زر الباقة يفتح صفحة الدفع مباشرة (WebApp) مع توقيع تليجرام ---
+    import hashlib, hmac as _hmac, json as _json, time as _time
+    from urllib.parse import urlencode as _ue
+    monkeypatch.setenv("BOT_TOKEN", "123456:TESTTOKEN")
+
+    def signed(user, auth_date=None, token="123456:TESTTOKEN"):
+        fields = {"auth_date": str(int(auth_date or _time.time())), "query_id": "AAE",
+                  "user": _json.dumps(user, separators=(",", ":"), ensure_ascii=False)}
+        check = "\n".join(f"{k}={fields[k]}" for k in sorted(fields))
+        secret = _hmac.new(b"WebAppData", token.encode(), hashlib.sha256).digest()
+        fields["hash"] = _hmac.new(secret, check.encode(), hashlib.sha256).hexdigest()
+        return _ue(fields)
+
+    buyer_u = {"id": 424242, "first_name": "مشتري", "username": "buyer42"}
+    known = set(invoices)
+    status, body = await app_logic.webapp_pay(signed(buyer_u), str(GROUP_ID), "p1")
+    assert status == 200 and body["url"].startswith("https://checkout.moyasar.com/")
+    new_inv = (set(invoices) - known).pop()
+    ws = db.db().collection("subscriptions").document(new_inv).get().to_dict()
+    assert ws["status"] == "pending" and ws["telegramUserId"] == 424242 and ws["planName"] == "باقة شهر" and ws["amount"] == 25
+    # توقيع مزوّر / مستخدم آخر / بيانات قديمة / توكن مختلف -> مرفوض بدون فاتورة
+    forged = signed(buyer_u).replace("424242", "999999")
+    n = len(invoices)
+    assert (await app_logic.webapp_pay(forged, str(GROUP_ID), "p1"))[0] == 403
+    assert (await app_logic.webapp_pay(signed(buyer_u, auth_date=_time.time() - 3 * 86400), str(GROUP_ID), "p1"))[0] == 403
+    assert (await app_logic.webapp_pay(signed(buyer_u, token="999:OTHER"), str(GROUP_ID), "p1"))[0] == 403
+    assert (await app_logic.webapp_pay("", str(GROUP_ID), "p1"))[0] == 403
+    # باقة غير موجودة / قروب غير مربوط / شراء بدون قروب
+    assert (await app_logic.webapp_pay(signed(buyer_u), str(GROUP_ID), "plan_6m"))[0] == 400
+    assert (await app_logic.webapp_pay(signed(buyer_u), "-100999999", "p1"))[0] == 400
+    assert (await app_logic.webapp_pay(signed(buyer_u), "0", "p1"))[0] == 400
+    # القروب موقوف -> رسالة الإيقاف
+    db.db().collection("groups").document(str(GROUP_ID)).update({"subscriptionsPaused": True})
+    db.clear_caches()
+    st, b = await app_logic.webapp_pay(signed(buyer_u), str(GROUP_ID), "p1")
+    assert st == 400 and b["error"] == bot_handlers.SUBSCRIPTIONS_PAUSED_TEXT
+    db.db().collection("groups").document(str(GROUP_ID)).update({"subscriptionsPaused": False})
+    db.clear_caches()
+    assert len(invoices) == n
+    assert "/api/pay" in app_logic.PAY_PAGE_HTML and "initData" in app_logic.PAY_PAGE_HTML
 
     # --- ملفات تواريخ الاشتراكات العامة ---
     ends = await app_logic.subscription_dates_file("end", None)
@@ -606,3 +648,15 @@ async def test_admin_creates_accounts():
     status, b2 = app_logic.admin_users_sync(admin_token, {"action": "create", "name": "سارة", "username": "sara ٢", "password": "pass١٢٣"})
     assert status == 200 and b2["username"] == "sara2"
     assert _emulator_sign_in(f"sara2@{LOGIN_EMAIL_DOMAIN}", "pass123")
+
+
+def test_group_guard_runs_on_commands():
+    """أي رسالة في القروب (حتى الأوامر مثل /link و /start) تمر على الحماية؛ /start و /mysubs بالخاص فقط."""
+    from telegram.ext import ApplicationBuilder, CommandHandler, MessageHandler
+    app = ApplicationBuilder().token("123456:TEST").build()
+    bot_handlers.register_handlers(app)
+    guards = [h for h in app.handlers.get(1, []) if isinstance(h, MessageHandler) and h.callback is bot_handlers.guard_group_messages]
+    assert len(guards) == 1
+    assert not any(isinstance(h, MessageHandler) and h.callback is bot_handlers.guard_group_messages for h in app.handlers[0])
+    cmds = {next(iter(h.commands)): h for h in app.handlers[0] if isinstance(h, CommandHandler)}
+    assert {"start", "mysubs", "link"} <= set(cmds)

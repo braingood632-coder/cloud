@@ -19,6 +19,7 @@ import datetime as dt
 import html
 import logging
 from typing import Callable, Optional
+from urllib.parse import urlencode
 
 from telegram import (
     Bot,
@@ -77,7 +78,9 @@ def _plans_keyboard(chat_id: int, group: Optional[dict] = None) -> InlineKeyboar
     for key, plan in db.group_plans(group).items():
         price = f"{plan['price']:.2f}".rstrip("0").rstrip(".")
         label = f"{plan['name']} -> {price} ريال -> {plan['days']} يوم"
-        rows.append([InlineKeyboardButton(label, callback_data=f"plan|{chat_id}|{key}")])
+        # الزر يفتح صفحة الدفع مباشرة (Telegram WebApp): الصفحة تنشئ الفاتورة وتحوّل لميسر فوراً
+        url = f"{settings.API_BASE_URL}/pay?{urlencode({'g': chat_id, 'p': key})}"
+        rows.append([InlineKeyboardButton(label, web_app=WebAppInfo(url=url))])
     return InlineKeyboardMarkup(rows)
 
 
@@ -267,6 +270,45 @@ async def mysubs_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
 # 3) اختيار باقة -> فاتورة ميسر
 # ---------------------------------------------------------------------------
 
+async def create_payment(group_id: int, plan_key: str, tg_user: dict) -> tuple[bool, str]:
+    """
+    ينشئ فاتورة ميسر + اشتراك «بانتظار الدفع» لهذا العضو وهذه الباقة (بسعر القروب).
+    يرجع (True, رابط صفحة الدفع) أو (False, رسالة الخطأ للعضو).
+    """
+    group = await db.get_linked_group(group_id)
+    plan = db.group_plans(group).get(plan_key) if group else None  # بسعر هذا القروب
+    if plan is None:
+        return False, "عذراً، هذه الباقة أو هذا القروب لم يعد متاحاً."
+    if group.get("subscriptionsPaused"):
+        return False, SUBSCRIPTIONS_PAUSED_TEXT
+
+    try:
+        invoice = await moyasar_client.create_invoice(
+            amount_sar=plan["price"],
+            description=f"اشتراك {plan['name']} - {group.get('title', '')}",
+            telegram_user_id=tg_user["id"],
+            group_id=group_id,
+            plan_key=plan_key,
+        )
+    except Exception:
+        logger.exception("فشل إنشاء فاتورة ميسر للمستخدم %s", tg_user["id"])
+        return False, "حدث خطأ أثناء إنشاء فاتورة الدفع، حاول لاحقاً 🙏"
+
+    hosted_url = invoice.get("url") or invoice.get("hosted_url") or invoice.get("hosted_page_url")
+    if not hosted_url:
+        logger.error("لم يُرجع ميسر رابط فاتورة صالح: %s", invoice)
+        return False, "تعذر الحصول على رابط الدفع، تواصل مع الدعم."
+
+    await db.create_pending_subscription(
+        invoice_id=invoice["id"],
+        telegram_user=tg_user,
+        group=group,
+        group_id=group_id,
+        plan_key=plan_key,
+    )
+    return True, hosted_url
+
+
 async def choose_plan_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     query = update.callback_query
     await query.answer()
@@ -283,44 +325,16 @@ async def choose_plan_callback(update: Update, context: ContextTypes.DEFAULT_TYP
         await query.edit_message_text(_ENTER_VIA_GROUP)
         return
 
-    group = await db.get_linked_group(group_id)
-    plan = db.group_plans(group).get(plan_key) if group else None  # بسعر هذا القروب
-    if plan is None:
-        await query.edit_message_text("عذراً، هذه الباقة أو هذا القروب لم يعد متاحاً.")
-        return
-    if group.get("subscriptionsPaused"):
-        await query.edit_message_text(SUBSCRIPTIONS_PAUSED_TEXT)
-        return
-
     user = query.from_user
-    tg_user = {"id": user.id, "name": user.full_name, "username": user.username}
-    try:
-        invoice = await moyasar_client.create_invoice(
-            amount_sar=plan["price"],
-            description=f"اشتراك {plan['name']} - {group.get('title', '')}",
-            telegram_user_id=user.id,
-            group_id=group_id,
-            plan_key=plan_key,
-        )
-    except Exception:
-        logger.exception("فشل إنشاء فاتورة ميسر للمستخدم %s", user.id)
-        await query.edit_message_text("حدث خطأ أثناء إنشاء فاتورة الدفع، حاول لاحقاً 🙏")
-        return
-
-    await db.create_pending_subscription(
-        invoice_id=invoice["id"],
-        telegram_user=tg_user,
-        group=group,
-        group_id=group_id,
-        plan_key=plan_key,
+    ok, result = await create_payment(
+        group_id, plan_key, {"id": user.id, "name": user.full_name, "username": user.username}
     )
-
-    hosted_url = invoice.get("url") or invoice.get("hosted_url") or invoice.get("hosted_page_url")
-    if not hosted_url:
-        logger.error("لم يُرجع ميسر رابط فاتورة صالح: %s", invoice)
-        await query.edit_message_text("تعذر الحصول على رابط الدفع، تواصل مع الدعم.")
+    if not ok:
+        await query.edit_message_text(result)
         return
+    hosted_url = result
 
+    # أزرار قديمة فقط (الأزرار الجديدة تفتح صفحة الدفع مباشرة بدون هذه الرسالة)
     await query.edit_message_text(
         text=f"اضغط للاشتراك. تنتهي العملية خلال {INVOICE_EXPIRY_MINUTES} دقيقة",
         reply_markup=InlineKeyboardMarkup(
@@ -398,7 +412,11 @@ async def guard_group_messages(update: Update, context: ContextTypes.DEFAULT_TYP
             message.text, {"id": user.id, "name": user.full_name, "username": user.username}, chat.id
         )
         if status == db.REDEEM_OK:
-            # الكود صحيح: لا نحذف رسالته، ونؤكد التفعيل
+            # الكود صحيح: نفعّل الباقة ونحذف رسالة الكود، ونؤكد التفعيل
+            try:
+                await message.delete()
+            except TelegramError:
+                pass
             reply = await context.bot.send_message(
                 chat_id=chat.id,
                 text=(
@@ -652,6 +670,9 @@ def register_handlers(application: Application) -> None:
     application.add_handler(CallbackQueryHandler(choose_group_callback, pattern=r"^grp\|"))
     application.add_handler(ChatMemberHandler(my_chat_member_update, ChatMemberHandler.MY_CHAT_MEMBER))
     application.add_handler(MessageHandler(filters.StatusUpdate.MIGRATE, migrate_handler))
+    # مجموعة handlers منفصلة (1): حماية القروب تشتغل على كل رسالة حتى لو كانت أمراً مثل /link
+    # (غير المشترك اللي يكتب أمر تنحذف رسالته؛ المشرفون مستثنون)
     application.add_handler(
-        MessageHandler(filters.ChatType.GROUPS & ~filters.StatusUpdate.ALL, guard_group_messages)
+        MessageHandler(filters.ChatType.GROUPS & ~filters.StatusUpdate.ALL, guard_group_messages),
+        group=1,
     )
