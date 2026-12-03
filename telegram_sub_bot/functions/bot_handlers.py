@@ -389,6 +389,8 @@ async def guard_group_messages(update: Update, context: ContextTypes.DEFAULT_TYP
     group = await db.get_linked_group(chat.id)
     if group is None:
         return  # القروب غير مربوط: البوت لا يتدخل
+    if group.get("subscriptionsPaused"):
+        return  # صاحب القروب أوقف البوت: لا حذف ولا أي تدخل، والكل يكتب عادي
 
     # كود اشتراك (لمن اشترى من البوت مباشرة) مكتوب في القروب
     if message.text and db.looks_like_redeem_code(message.text):
@@ -466,7 +468,13 @@ async def run_reminders(bot: Bot) -> int:
     """تُستدعى من الدالة المجدولة كل 30 دقيقة. ترجع عدد القروبات التي وصلها التذكير."""
     sent = 0
     for group in await db.list_active_groups():
-        if not group.get("remindersEnabled", True) or group.get("subscriptionsPaused"):
+        if group.get("subscriptionsPaused"):
+            # البوت موقوف في هذا القروب: نلغي تثبيت رسائل التذكير مرة واحدة
+            if group.get("pinnedReminders"):
+                await unpin_reminders(bot, int(group["id"]), group.get("pinnedReminders"))
+                await db.update_group(int(group["id"]), pinnedReminders=[])
+            continue
+        if not group.get("remindersEnabled", True):
             continue
         chat_id = int(group["id"])
         try:

@@ -464,7 +464,20 @@ async def test_full_flow(monkeypatch):
     assert upd.effective_message.reply_text.call_args.args[0] == bot_handlers.SUBSCRIPTIONS_PAUSED_TEXT
     q = await choose("p1")
     assert q.edit_message_text.call_args.args[0] == bot_handlers.SUBSCRIPTIONS_PAUSED_TEXT
-    assert await bot_handlers.run_reminders(make_ctx().bot) == 0   # لا تذكير أثناء الإيقاف
+    db.db().collection("groups").document(str(GROUP_ID)).update({"pinnedReminders": [11, 12]})
+    db.clear_caches()
+    rctx = make_ctx()
+    assert await bot_handlers.run_reminders(rctx.bot) == 0   # لا تذكير أثناء الإيقاف
+    assert [c.kwargs["message_id"] for c in rctx.bot.unpin_chat_message.call_args_list] == [11, 12]  # إلغاء التثبيت
+    assert db.db().collection("groups").document(str(GROUP_ID)).get().to_dict()["pinnedReminders"] == []
+    # البوت موقوف كاملاً: غير المشترك يكتب بدون حذف
+    db.clear_caches()
+    upd = make_update(999001)
+    upd.effective_message.text = "مرحبا"
+    pctx = make_ctx(members=admins)
+    await bot_handlers.guard_group_messages(upd, pctx)
+    upd.effective_message.delete.assert_not_awaited()
+    pctx.bot.send_message.assert_not_awaited()
     db.db().collection("groups").document(str(GROUP_ID)).update({"subscriptionsPaused": False})
     db.clear_caches()
 

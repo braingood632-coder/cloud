@@ -619,14 +619,14 @@ function groups() {
       </form>
       <p class="muted" style="margin-top:6px">التعديل يطلع للأعضاء في البوت خلال دقيقة، والاشتراكات السابقة ما تتغير.</p></div>` : ""}
     <div class="panel"><div class="table-wrap"><table>
-      <thead><tr><th>القروب</th><th>صاحبه</th><th>الحالة</th><th>الاشتراكات</th><th>مدة الربط</th><th>الباقات</th><th>الأعضاء</th><th>مشترك نشط</th><th>رسائل محذوفة</th><th>التذكير</th><th>تاريخ الربط</th><th></th></tr></thead>
+      <thead><tr><th>القروب</th><th>صاحبه</th><th>الحالة</th><th>البوت</th><th>مدة الربط</th><th>الباقات</th><th>الأعضاء</th><th>مشترك نشط</th><th>رسائل محذوفة</th><th>التذكير</th><th>تاريخ الربط</th><th></th></tr></thead>
       <tbody>${state.groups.map((g) => {
         const active = state.subs.filter((s) => String(s.groupId) === g.id && isActive(s, now)).length;
         const st = g.active === false ? '<span class="badge badge-bad">البوت خارج القروب</span>'
           : g.canDelete === false ? '<span class="badge badge-warn">بدون صلاحية حذف</span>' : '<span class="badge badge-good">يعمل</span>';
         return `<tr><td><b>${esc(g.title)}</b><span class="sub ltr">${esc(g.id)}</span></td><td>${esc(ownerName(g.ownerUid))}</td><td>${st}</td>
-          <td><label class="switch" title="إيقاف/تشغيل الاشتراكات الجديدة في هذا القروب"><input type="checkbox" data-subs="${esc(g.id)}" ${g.subscriptionsPaused ? "" : "checked"}/><span></span></label>
-            <span class="sub">${g.subscriptionsPaused ? "موقوفة" : "مفعّلة"}</span></td>
+          <td><label class="switch" title="إيقاف البوت كاملاً في هذا القروب (لا حذف ولا تذكير ولا اشتراكات)"><input type="checkbox" data-subs="${esc(g.id)}" ${g.subscriptionsPaused ? "" : "checked"}/><span></span></label>
+            <span class="sub">${g.subscriptionsPaused ? "موقوف" : "شغّال"}</span></td>
           <td>${expiryText(g)}${g.active === false ? "" : `<button class="btn btn-outline btn-sm" style="margin-top:6px" data-dur="${esc(g.id)}">تعديل المدة</button>`}</td>
           <td>${plansText(g)}<button class="btn btn-outline btn-sm" style="margin-top:6px" data-prices="${esc(g.id)}">تعديل الباقات</button></td>
           <td>${num(g.memberCount || 0)}</td><td>${num(active)}</td><td>${num(g.blockedMessages || 0)}</td>
@@ -676,7 +676,7 @@ function groups() {
   $$("[data-subs]").forEach((el) => el.addEventListener("change", async () => {
     try {
       await updateDoc(doc(db, "groups", el.dataset.subs), { subscriptionsPaused: !el.checked });
-      toast(el.checked ? "تم تشغيل الاشتراكات في القروب" : "تم إيقاف الاشتراكات في القروب");
+      toast(el.checked ? "تم تشغيل البوت في القروب" : "تم إيقاف البوت في القروب (لا حذف ولا تذكير ولا اشتراكات)");
     } catch (err) { onErr(err); el.checked = !el.checked; }
   }));
   $$("[data-remind]").forEach((el) => el.addEventListener("change", async () => {
