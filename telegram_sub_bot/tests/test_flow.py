@@ -85,6 +85,8 @@ def make_ctx(args=None, members=None):
     bot.get_chat_member = AsyncMock(side_effect=get_chat_member)
     bot.send_message = AsyncMock(return_value=SimpleNamespace(chat_id=GROUP_ID, message_id=5))
     bot.delete_message = AsyncMock()
+    bot.pin_chat_message = AsyncMock()
+    bot.unpin_chat_message = AsyncMock()
     bot.get_chat = AsyncMock(return_value=SimpleNamespace(title="قروب عقارات"))
     bot.get_chat_member_count = AsyncMock(return_value=350)
     return SimpleNamespace(bot=bot, args=args or [], job_queue=None)
@@ -374,6 +376,53 @@ async def test_full_flow(monkeypatch):
     assert plans["plan_6m"]["price"] == 150.0 and plans["plan_3m"]["price"] == 50.0
     db.db().collection("groups").document("-100888").update({"active": False})
     db.clear_caches()
+
+    # --- مدة الربط: تنبيه يومي قبل الانتهاء ثم فك الربط تلقائياً ---
+    create_code("TIME2345", owner_uid)
+    db.db().collection("linkCodes").document("TIME2345").update({"durationMinutes": 4 * 24 * 60, "warnDays": 3})
+    status, timed = await db.consume_link_code("TIME2345", -100444, "قروب بمدة", ADMIN_TG)
+    assert status == db.LINK_OK and timed["linkWarnDays"] == 3
+    assert 3.9 < (timed["linkExpiresAt"] - db.utcnow()).total_seconds() / 86400 <= 4
+    ctx = make_ctx()
+    now = db.utcnow()
+    assert await bot_handlers.run_link_warnings(ctx.bot, now) == 0            # باقي 4 أيام > 3
+    soon = now + dt.timedelta(days=1, hours=1)
+    assert await bot_handlers.run_link_warnings(ctx.bot, soon) == 1           # دخلنا فترة التنبيه
+    assert "ينتهي تفعيل بوت" in ctx.bot.send_message.call_args.kwargs["text"]
+    db.clear_caches()
+    assert await bot_handlers.run_link_warnings(ctx.bot, soon + dt.timedelta(hours=2)) == 0   # مرة في اليوم
+    assert await bot_handlers.run_link_warnings(ctx.bot, soon + dt.timedelta(days=1)) == 1    # اليوم التالي
+    # قروب بدون مدة لا يتأثر
+    assert db.db().collection("groups").document(str(GROUP_ID)).get().to_dict().get("linkExpiresAt") is None
+    assert await bot_handlers.run_link_expiry(ctx.bot, now) == 0
+    after = timed["linkExpiresAt"] + dt.timedelta(minutes=1)
+    assert await bot_handlers.run_link_expiry(ctx.bot, after) == 1
+    assert "انتهت مدة تفعيل بوت" in ctx.bot.send_message.call_args.kwargs["text"]
+    db.clear_caches()
+    assert await db.get_linked_group(-100444) is None
+    g444 = db.db().collection("groups").document("-100444").get().to_dict()
+    assert g444["active"] is False and g444["unlinkReason"] == "expired"
+    # إعادة إضافة البوت لا تعيد التفعيل؛ يلزم كود ربط جديد (حتى لو لحساب آخر)
+    change = SimpleNamespace(chat=SimpleNamespace(id=-100444, type=ChatType.SUPERGROUP, title="قروب بمدة"),
+                             new_chat_member=admin_member())
+    await bot_handlers.my_chat_member_update(SimpleNamespace(my_chat_member=change), make_ctx())
+    db.clear_caches()
+    assert await db.get_linked_group(-100444) is None
+    create_code("RELK2345", other_uid)
+    assert (await db.consume_link_code("RELK2345", -100444, "قروب بمدة", ADMIN_TG))[0] == db.LINK_OK
+    relinked = db.db().collection("groups").document("-100444").get().to_dict()
+    assert relinked["ownerUid"] == other_uid and relinked["active"] is True and relinked["linkExpiresAt"] is None
+    db.db().collection("groups").document("-100444").update({"active": False})
+    db.clear_caches()
+
+    # --- تثبيت رسائل التذكير: يبقى آخر 7 فقط مثبتة ---
+    pin_ctx = make_ctx()
+    pin_ctx.bot.pin_chat_message = AsyncMock()
+    pin_ctx.bot.unpin_chat_message = AsyncMock()
+    for mid in range(1, 10):
+        await bot_handlers.pin_reminder(pin_ctx.bot, GROUP_ID, mid, db.db().collection("groups").document(str(GROUP_ID)).get().to_dict().get("pinnedReminders") or [])
+    assert db.db().collection("groups").document(str(GROUP_ID)).get().to_dict()["pinnedReminders"] == [3, 4, 5, 6, 7, 8, 9]
+    assert [c.kwargs["message_id"] for c in pin_ctx.bot.unpin_chat_message.call_args_list] == [1, 2]
 
     # --- config.js ---
     js = await app_logic.config_js({"firestore": "", "auth": ""})

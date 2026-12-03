@@ -78,6 +78,13 @@ def _plans_keyboard(chat_id: int, group: Optional[dict] = None) -> InlineKeyboar
     return InlineKeyboardMarkup(rows)
 
 
+def _fmt_datetime(value) -> str:
+    """تاريخ ووقت بتوقيت السعودية (UTC+3)."""
+    if not value:
+        return "-"
+    return (value + dt.timedelta(hours=3)).strftime("%Y-%m-%d %H:%M")
+
+
 def _fmt_date(value) -> str:
     return value.strftime("%Y-%m-%d") if value else "-"
 
@@ -135,9 +142,11 @@ async def link_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
             pass
         await db.update_group(chat.id, botIsAdmin=True, canDelete=True)
         await refresh_group_stats(context.bot, chat.id)
+        expires = group.get("linkExpiresAt")
+        until = f"\n⏳ مدة التفعيل: حتى {_fmt_datetime(expires)}" if expires else ""
         await context.bot.send_message(
             chat.id,
-            "✅ تم ربط القروب بنجاح بحساب «" + html.escape(group.get("ownerName") or "صاحب القروب") + "».\n\n"
+            "✅ تم ربط القروب بنجاح بحساب «" + html.escape(group.get("ownerName") or "صاحب القروب") + "»." + until + "\n\n"
             "من الآن: الكتابة هنا للمشتركين فقط. أي عضو غير مشترك تُحذف رسالته ويظهر له زر الاشتراك.",
             reply_markup=_subscribe_keyboard(context.bot.username, chat.id),
         )
@@ -452,7 +461,7 @@ async def run_reminders(bot: Bot) -> int:
             continue
         chat_id = int(group["id"])
         try:
-            await bot.send_message(
+            msg = await bot.send_message(
                 chat_id=chat_id,
                 text=build_reminder_text(group.get("title", "")),
                 reply_markup=_subscribe_keyboard(bot.username, chat_id),
@@ -460,13 +469,97 @@ async def run_reminders(bot: Bot) -> int:
             sent += 1
         except TelegramError as exc:
             logger.warning("تعذر إرسال التذكير في القروب %s: %s", chat_id, exc)
+            continue
+        await pin_reminder(bot, chat_id, msg.message_id, group.get("pinnedReminders") or [])
     await delete_due_warnings(bot)
     return sent
+
+
+PINNED_REMINDERS_KEEP = 7  # البوت يبقي آخر 7 رسائل «الاشتراك إلزامي» مثبتة
+
+
+async def pin_reminder(bot: Bot, chat_id: int, message_id: int, pinned: list) -> None:
+    """يثبّت رسالة التذكير (بدون إشعار) ويلغي تثبيت الأقدم حتى يبقى آخر 7 فقط."""
+    try:
+        await bot.pin_chat_message(chat_id=chat_id, message_id=message_id, disable_notification=True)
+    except TelegramError as exc:
+        logger.info("تعذر تثبيت التذكير في القروب %s (صلاحية التثبيت؟): %s", chat_id, exc)
+        return
+    pinned = [int(m) for m in pinned if int(m) != message_id] + [message_id]
+    while len(pinned) > PINNED_REMINDERS_KEEP:
+        old = pinned.pop(0)
+        try:
+            await bot.unpin_chat_message(chat_id=chat_id, message_id=old)
+        except TelegramError:
+            pass  # حُذفت أو أُلغي تثبيتها يدوياً
+    await db.update_group(chat_id, pinnedReminders=pinned)
+
+
+async def unpin_reminders(bot: Bot, chat_id: int, pinned: list) -> None:
+    for m in pinned or []:
+        try:
+            await bot.unpin_chat_message(chat_id=chat_id, message_id=int(m))
+        except TelegramError:
+            pass
 
 
 # ---------------------------------------------------------------------------
 # 6) مهام دورية
 # ---------------------------------------------------------------------------
+
+def _support_line() -> str:
+    return f"\nللتجديد تواصل مع الدعم الفني @{settings.SUPPORT_USERNAME}" if settings.SUPPORT_USERNAME else ""
+
+
+async def run_link_expiry(bot: Bot, now: Optional[dt.datetime] = None) -> int:
+    """كل دقيقة: يفك ربط القروبات التي انتهت مدة تفعيل البوت فيها، ويبلغ القروب."""
+    now = now or db.utcnow()
+    expired = await db.groups_expiring_before(now)
+    for group in expired:
+        chat_id = int(group["id"])
+        await db.expire_group_link(chat_id)
+        await unpin_reminders(bot, chat_id, group.get("pinnedReminders"))
+        try:
+            await bot.send_message(
+                chat_id=chat_id,
+                text="⛔ انتهت مدة تفعيل بوت " + settings.BOT_NAME + " في هذه المجموعة، وتوقفت الحماية." + _support_line(),
+            )
+        except TelegramError:
+            pass
+    return len(expired)
+
+
+async def run_link_warnings(bot: Bot, now: Optional[dt.datetime] = None) -> int:
+    """
+    تنبيه يومي داخل القروب قبل انتهاء مدة الربط بعدد الأيام الذي حدده الأدمن (linkWarnDays).
+    يُرسل مرة كل يوم تقريباً حتى تنتهي المدة.
+    """
+    now = now or db.utcnow()
+    sent = 0
+    for group in await db.groups_expiring_before(now + dt.timedelta(days=30)):
+        warn_days = int(group.get("linkWarnDays") or 0)
+        expires = group.get("linkExpiresAt")
+        if not warn_days or not expires or expires <= now or expires - now > dt.timedelta(days=warn_days):
+            continue
+        last = group.get("lastLinkWarnAt")
+        if last and now - last < dt.timedelta(hours=23, minutes=30):
+            continue
+        left = expires - now
+        when = f"بعد {left.days} يوم" if left.days >= 1 else "خلال ساعات"
+        try:
+            await bot.send_message(
+                chat_id=int(group["id"]),
+                text=(
+                    f"⚠️ تنبيه: ينتهي تفعيل بوت {settings.BOT_NAME} في هذه المجموعة {when} "
+                    f"({_fmt_datetime(expires)}).\nبعد انتهاء المدة سيتوقف البوت عن حماية المجموعة." + _support_line()
+                ),
+            )
+            sent += 1
+        except TelegramError as exc:
+            logger.info("تعذر إرسال تنبيه انتهاء الربط للقروب %s: %s", group["id"], exc)
+        await db.update_group(int(group["id"]), lastLinkWarnAt=now)
+    return sent
+
 
 async def run_expiry(bot: Bot) -> int:
     expired = await db.expire_outdated_subscriptions()
@@ -518,7 +611,8 @@ async def my_chat_member_update(update: Update, context: ContextTypes.DEFAULT_TY
     if group is None:
         # ربما كان القروب معطلاً (أُزيل البوت سابقاً) وأُعيدت إضافته
         raw = await db._run(db._get_group_sync, chat_id)
-        if raw is not None:
+        # إعادة إضافة البوت تعيد التفعيل، إلا إذا انتهت مدة الربط (يحتاج كود ربط جديد من الأدمن)
+        if raw is not None and raw.get("unlinkReason") != "expired":
             fields["active"] = True
     await db.update_group(chat_id, **fields)
 

@@ -85,7 +85,7 @@ if (configured) {
 function render() {
   if (state.loaded < 4) return;
   // لا نعيد رسم صفحات النماذج أثناء الكتابة فيها
-  if ((page() === "accounts" && $("#newUserForm")) || (page() === "link" && $("#linkPanel")) || (page() === "groups" && $("#priceForm"))) {
+  if ((page() === "accounts" && $("#newUserForm")) || (page() === "link" && $("#linkPanel")) || (page() === "groups" && ($("#priceForm") || $("#durForm")))) {
     if (page() === "link") checkLinked();
     return;
   }
@@ -243,6 +243,41 @@ function readPrices(prefix) {
   return out;
 }
 
+// ---------------------------------------------------------------------------
+// مدة ربط البوت بالقروب + التنبيه قبل الانتهاء
+// ---------------------------------------------------------------------------
+const MIN_DAY = 24 * 60;
+const MONTH_NAMES = ["شهر", "شهرين", "3 أشهر", "4 أشهر", "5 أشهر", "6 أشهر", "7 أشهر", "8 أشهر", "9 أشهر", "10 أشهر", "11 شهر", "سنة"];
+const DURATIONS = [
+  [0, "♾️ بدون مدة"], [60, "ساعة"], [MIN_DAY, "يوم"], [7 * MIN_DAY, "أسبوع"],
+  ...MONTH_NAMES.map((n, i) => [i === 11 ? 365 * MIN_DAY : (i + 1) * 30 * MIN_DAY, n]),
+];
+const WARN_OPTIONS = [[0, "بدون تنبيه"], [1, "يوم"], [2, "يومين"], [3, "3 أيام"], [4, "4 أيام"], [5, "5 أيام"], [7, "أسبوع"], [10, "10 أيام"], [14, "أسبوعين"]];
+
+function chips(name, options, selected) {
+  return `<div class="chips">${options.map(([v, label]) => `
+    <label class="chip"><input type="radio" name="${name}" value="${v}" ${String(v) === String(selected) ? "checked" : ""}/><span>${esc(label)}</span></label>`).join("")}</div>`;
+}
+const chipValue = (name) => Number(document.querySelector(`input[name="${name}"]:checked`)?.value || 0);
+
+function durationPicker(prefix, { duration = 0, warn = 3, durationTitle = "⏳ مدة تفعيل البوت في القروب" } = {}) {
+  return `<span class="field-title">${durationTitle}</span>${chips(prefix + "_dur", DURATIONS, duration)}
+    <span class="field-title">🔔 تنبيه في القروب قبل انتهاء المدة (يتكرر كل يوم حتى تنتهي)</span>${chips(prefix + "_warn", WARN_OPTIONS, warn)}`;
+}
+
+const durationLabel = (minutes) => (DURATIONS.find(([v]) => v === minutes) || [0, `${minutes} دقيقة`])[1];
+
+function expiryText(g) {
+  const exp = toDate(g.linkExpiresAt);
+  if (!exp) return '<span class="badge badge-good">♾️ بدون مدة</span>';
+  const left = exp - Date.now();
+  if (left <= 0 || g.active === false) return `<span class="badge badge-bad">منتهي</span><span class="sub">${fmtDateTime(g.linkExpiresAt)}</span>`;
+  const days = Math.floor(left / 86400000), hours = Math.floor((left % 86400000) / 3600000);
+  const remain = days > 0 ? `باقي ${days} يوم` : `باقي ${hours} ساعة`;
+  const warn = g.linkWarnDays ? `<span class="sub">🔔 تنبيه قبل ${g.linkWarnDays} يوم</span>` : "";
+  return `<span class="badge ${days < (g.linkWarnDays || 3) ? "badge-warn" : "badge-good"}">${remain}</span><span class="sub">${fmtDateTime(g.linkExpiresAt)}</span>${warn}`;
+}
+
 const pricesText = (g) => planEntries().map(([key, p]) => {
   const custom = g.prices && g.prices[key] != null;
   return `<span class="sub">${esc(p.label || p.name)}: <b>${num(custom ? g.prices[key] : p.price)}</b> ر.س${custom ? "" : " <small class='muted'>(افتراضي)</small>"}</span>`;
@@ -275,16 +310,17 @@ function link() {
           ${owners.map((o) => `<option value="${esc(o.id)}" ${pendingLink?.ownerUid === o.id ? "selected" : ""}>${esc(o.name)} — ${esc(loginName(o))}</option>`).join("")}
         </select></div>
         ${priceInputs("lp", null)}
+        <div style="flex-basis:100%">${durationPicker("lk")}</div>
         <button class="btn btn-primary" type="submit">🔗 إنشاء كود ربط</button>
       </form>
       <p class="muted" style="margin-top:6px">أسعار الباقات لهذا القروب اختيارية — اتركها فاضية لاستخدام السعر الافتراضي، وتقدر تعدّلها بعدين من «كل القروبات».</p>
       ${pendingLink ? `<div class="link-box">
-        <div class="panel-head"><h2>كود الربط لحساب «${esc(owner?.name || "")}»</h2><span class="muted" id="countdown"></span></div>
+        <div class="panel-head"><h2>كود الربط لحساب «${esc(owner?.name || "")}» — مدة التفعيل: ${esc(durationLabel(pendingLink.durationMinutes || 0))}</h2><span class="muted" id="countdown"></span></div>
         <div style="display:flex;gap:12px;align-items:center;flex-wrap:wrap"><span class="code ltr" id="linkCmd" dir="ltr" title="اضغط للنسخ" style="user-select:all;cursor:pointer">/link ${pendingLink.code}</span>
         <button class="btn btn-outline btn-sm" id="copyCode" type="button">نسخ الأمر</button></div>
         <ol class="link-steps">
           <li><b>الطريقة السريعة:</b> اضغط الزر واختر القروب — سيُضاف البوت مشرفاً ويتم الربط تلقائياً.<br/>
-            ${bot ? `<a class="btn btn-primary btn-sm" style="margin-top:8px" target="_blank" rel="noopener" href="https://t.me/${encodeURIComponent(bot)}?startgroup=${pendingLink.code}&admin=delete_messages">➕ أضف البوت إلى القروب</a>` : ""}</li>
+            ${bot ? `<a class="btn btn-primary btn-sm" style="margin-top:8px" target="_blank" rel="noopener" href="https://t.me/${encodeURIComponent(bot)}?startgroup=${pendingLink.code}&admin=delete_messages+pin_messages">➕ أضف البوت إلى القروب</a>` : ""}</li>
           <li><b>أو يدوياً:</b> أضف ${bot ? `<span class="ltr">@${esc(bot)}</span>` : "البوت"} للقروب، واجعله <b>مشرفاً</b> مع صلاحية <b>حذف الرسائل</b>.</li>
           <li>ثم أرسل داخل القروب: <code>/link ${pendingLink.code}</code></li>
           <li>الكود صالح ${CODE_TTL_MIN} دقيقة ولمرة واحدة.</li>
@@ -297,11 +333,16 @@ function link() {
     if (!ownerUid) return toast("اختر حساب صاحب القروب");
     const prices = readPrices("lp");
     if (prices === null) return;
+    const durationMinutes = chipValue("lk_dur");
+    const warnDays = chipValue("lk_warn");
     for (let i = 0; i < 3; i++) {
       const code = newLinkCode();
       try {
-        await setDoc(doc(db, "linkCodes", code), { ownerUid, createdAt: serverTimestamp(), ...(Object.keys(prices).length ? { prices } : {}) });
-        pendingLink = { code, ownerUid, createdAt: Date.now(), knownGroups: new Set(state.groups.filter((g) => g.ownerUid === ownerUid).map((g) => g.id)) };
+        await setDoc(doc(db, "linkCodes", code), {
+          ownerUid, createdAt: serverTimestamp(), durationMinutes, warnDays,
+          ...(Object.keys(prices).length ? { prices } : {}),
+        });
+        pendingLink = { code, ownerUid, durationMinutes, createdAt: Date.now(), knownGroups: new Set(state.groups.filter((g) => g.ownerUid === ownerUid).map((g) => g.id)) };
         link();
         return;
       } catch (err) { if (i === 2) onErr(err); }
@@ -413,13 +454,22 @@ $("#payoutForm").addEventListener("submit", async (e) => {
 });
 
 let priceEditFor = null; // معرّف القروب الذي تُعدَّل أسعاره
+let durEditFor = null;   // معرّف القروب الذي تُعدَّل مدة ربطه
 
 function groups() {
   const ownerName = (uid) => state.owners.find((o) => o.id === uid)?.name || "-";
   const now = new Date();
   const editing = priceEditFor && state.groups.find((g) => g.id === priceEditFor);
+  const durGroup = durEditFor && state.groups.find((g) => g.id === durEditFor);
   $("#main").innerHTML = `
     ${head("كل القروبات", `${state.groups.length} قروب`)}
+    ${durGroup ? `<div class="panel" id="durPanel"><div class="panel-head"><h2>⏳ مدة الربط — ${esc(durGroup.title || "")}</h2></div>
+      <p class="muted">الحالية: ${expiryText(durGroup)}</p>
+      <form id="durForm">
+        ${durationPicker("gd", { duration: -1, warn: durGroup.linkWarnDays ?? 3, durationTitle: "⏳ أضف مدة (تُضاف على المدة الحالية) أو اختر «بدون مدة»" })}
+        <div style="display:flex;gap:10px;margin-top:14px"><button class="btn btn-primary" type="submit">حفظ</button>
+        <button class="btn btn-outline" type="button" id="durCancel">إلغاء</button></div>
+      </form></div>` : ""}
     ${editing ? `<div class="panel" id="pricePanel"><div class="panel-head"><h2>💰 أسعار الباقات — ${esc(editing.title || "")}</h2></div>
       <form id="priceForm" class="filters" style="align-items:flex-end">
         ${priceInputs("gp", editing.prices || {})}
@@ -428,20 +478,45 @@ function groups() {
       </form>
       <p class="muted" style="margin-top:6px">اترك الخانة فاضية لاستخدام السعر الافتراضي. السعر الجديد يطلع للأعضاء في البوت خلال دقيقة، والاشتراكات السابقة ما تتغير.</p></div>` : ""}
     <div class="panel"><div class="table-wrap"><table>
-      <thead><tr><th>القروب</th><th>صاحبه</th><th>الحالة</th><th>الأسعار</th><th>الأعضاء</th><th>مشترك نشط</th><th>رسائل محذوفة</th><th>التذكير</th><th>تاريخ الربط</th><th></th></tr></thead>
+      <thead><tr><th>القروب</th><th>صاحبه</th><th>الحالة</th><th>مدة الربط</th><th>الأسعار</th><th>الأعضاء</th><th>مشترك نشط</th><th>رسائل محذوفة</th><th>التذكير</th><th>تاريخ الربط</th><th></th></tr></thead>
       <tbody>${state.groups.map((g) => {
         const active = state.subs.filter((s) => String(s.groupId) === g.id && isActive(s, now)).length;
         const st = g.active === false ? '<span class="badge badge-bad">البوت خارج القروب</span>'
           : g.canDelete === false ? '<span class="badge badge-warn">بدون صلاحية حذف</span>' : '<span class="badge badge-good">يعمل</span>';
         return `<tr><td><b>${esc(g.title)}</b><span class="sub ltr">${esc(g.id)}</span></td><td>${esc(ownerName(g.ownerUid))}</td><td>${st}</td>
+          <td>${expiryText(g)}${g.active === false ? "" : `<button class="btn btn-outline btn-sm" style="margin-top:6px" data-dur="${esc(g.id)}">تعديل المدة</button>`}</td>
           <td>${pricesText(g)}<button class="btn btn-outline btn-sm" style="margin-top:6px" data-prices="${esc(g.id)}">تعديل الأسعار</button></td>
           <td>${num(g.memberCount || 0)}</td><td>${num(active)}</td><td>${num(g.blockedMessages || 0)}</td>
           <td><label class="switch" title="رسالة التذكير كل 30 دقيقة"><input type="checkbox" data-remind="${esc(g.id)}" ${g.remindersEnabled !== false ? "checked" : ""}/><span></span></label></td>
           <td>${fmtDate(g.linkedAt)}</td>
           <td><button class="btn btn-danger btn-sm" data-unlink="${esc(g.id)}">فك الربط</button></td></tr>`;
-      }).join("") || '<tr><td colspan="10" class="empty">لا توجد قروبات</td></tr>'}</tbody>
+      }).join("") || '<tr><td colspan="11" class="empty">لا توجد قروبات</td></tr>'}</tbody>
     </table></div></div>`;
-  $$("[data-prices]").forEach((b) => b.addEventListener("click", () => { priceEditFor = b.dataset.prices; groups(); window.scrollTo(0, 0); }));
+  $$("[data-prices]").forEach((b) => b.addEventListener("click", () => { priceEditFor = b.dataset.prices; durEditFor = null; groups(); window.scrollTo(0, 0); }));
+  $$("[data-dur]").forEach((b) => b.addEventListener("click", () => { durEditFor = b.dataset.dur; priceEditFor = null; groups(); window.scrollTo(0, 0); }));
+  $("#durCancel")?.addEventListener("click", () => { durEditFor = null; groups(); });
+  $("#durForm")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const g = state.groups.find((x) => x.id === durEditFor);
+    const picked = document.querySelector('input[name="gd_dur"]:checked');
+    const warn = chipValue("gd_warn");
+    const update = { linkWarnDays: warn, lastLinkWarnAt: null };
+    if (picked) {
+      const minutes = Number(picked.value);
+      if (minutes === 0) update.linkExpiresAt = null; // بدون مدة
+      else {
+        const current = toDate(g?.linkExpiresAt);
+        const base = current && current > new Date() ? current : new Date();
+        update.linkExpiresAt = new Date(base.getTime() + minutes * 60000);
+      }
+    }
+    try {
+      await updateDoc(doc(db, "groups", durEditFor), update);
+      toast("تم حفظ مدة الربط ✅");
+      durEditFor = null;
+      groups();
+    } catch (err) { onErr(err); }
+  });
   $("#priceCancel")?.addEventListener("click", () => { priceEditFor = null; groups(); });
   $("#priceForm")?.addEventListener("submit", async (e) => {
     e.preventDefault();

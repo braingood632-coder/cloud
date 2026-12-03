@@ -347,3 +347,15 @@ td .sub { color: var(--muted); font-size: .8rem; display: block; }
   .preview-stats { grid-template-columns: repeat(3, 1fr); }
   .code { font-size: 1.5rem; letter-spacing: 4px; }
 }
+
+/* ---------- اختيار المدة (أزرار دائرية) ---------- */
+.chips { display: flex; flex-wrap: wrap; gap: 8px; margin: 6px 0 4px; }
+.chip { position: relative; }
+.chip input { position: absolute; opacity: 0; pointer-events: none; }
+.chip span {
+  display: inline-block; padding: 8px 16px; border-radius: 999px; cursor: pointer; font-weight: 600; font-size: .92rem;
+  background: var(--card); border: 1px solid var(--border-2); color: var(--text-2); transition: all .15s;
+}
+.chip span:hover { border-color: var(--cyan-2); color: var(--text); }
+.chip input:checked + span { background: var(--cyan-soft); color: var(--cyan-2); border-color: var(--cyan-2); box-shadow: 0 0 0 3px rgba(77, 216, 240, .12); }
+.field-title { display: block; font-weight: 700; margin: 14px 0 4px; }

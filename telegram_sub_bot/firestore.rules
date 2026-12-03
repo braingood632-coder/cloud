@@ -53,8 +53,13 @@ service cloud.firestore {
     match /linkCodes/{code} {
       allow create: if isAdmin()
         && code.matches('^[A-Z0-9]{8}$')
-        && request.resource.data.keys().hasOnly(['ownerUid', 'createdAt', 'prices'])
+        && request.resource.data.keys().hasOnly(['ownerUid', 'createdAt', 'prices', 'durationMinutes', 'warnDays'])
         && (!('prices' in request.resource.data) || validPrices(request.resource.data.prices))
+        // مدة الربط بالدقائق (0 = بدون مدة، أقصى شيء سنة) وأيام التنبيه قبل الانتهاء
+        && (!('durationMinutes' in request.resource.data) || (request.resource.data.durationMinutes is int
+            && request.resource.data.durationMinutes >= 0 && request.resource.data.durationMinutes <= 527040))
+        && (!('warnDays' in request.resource.data) || (request.resource.data.warnDays is int
+            && request.resource.data.warnDays >= 0 && request.resource.data.warnDays <= 30))
         && request.resource.data.ownerUid is string
         && exists(/databases/$(database)/documents/owners/$(request.resource.data.ownerUid))
         && request.resource.data.createdAt == request.time;
@@ -66,9 +71,16 @@ service cloud.firestore {
       allow read: if signedIn() && (resource.data.ownerUid == request.auth.uid || isAdmin());
       // صاحب القروب يشاهد فقط؛ الأدمن وحده يشغّل/يوقف التذكير أو يفك الربط
       allow update: if isAdmin()
-        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['remindersEnabled', 'prices'])
+        && request.resource.data.diff(resource.data).affectedKeys()
+             .hasOnly(['remindersEnabled', 'prices', 'linkExpiresAt', 'linkWarnDays', 'lastLinkWarnAt'])
         && (!('remindersEnabled' in request.resource.data) || request.resource.data.remindersEnabled is bool)
-        && (!('prices' in request.resource.data) || validPrices(request.resource.data.prices));
+        && (!('prices' in request.resource.data) || validPrices(request.resource.data.prices))
+        && (!('linkExpiresAt' in request.resource.data) || request.resource.data.linkExpiresAt == null
+            || request.resource.data.linkExpiresAt is timestamp)
+        && (!('linkWarnDays' in request.resource.data) || (request.resource.data.linkWarnDays is int
+            && request.resource.data.linkWarnDays >= 0 && request.resource.data.linkWarnDays <= 30))
+        && (!('lastLinkWarnAt' in request.resource.data) || request.resource.data.lastLinkWarnAt == null
+            || request.resource.data.lastLinkWarnAt is timestamp);
       allow delete: if isAdmin();
       allow create: if false;
     }

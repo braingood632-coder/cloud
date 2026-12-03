@@ -98,6 +98,18 @@ async def _scheduler() -> None:
             await _run_job("الصيانة", app_logic.scheduled_maintenance(at))
 
 
+async def _link_expiry_loop() -> None:
+    """كل دقيقة: فك ربط القروبات المنتهية مدتها (حتى مدة «ساعة» تنتهي في وقتها)."""
+    while True:
+        await asyncio.sleep(60)
+        try:
+            count = await app_logic.scheduled_link_expiry()
+            if count:
+                logger.info("انتهت مدة الربط وتم فك %s قروب", count)
+        except Exception:
+            logger.exception("فشل فحص انتهاء مدة الربط")
+
+
 async def _startup_webhook() -> None:
     try:
         logger.info("Webhook تليجرام: %s", await app_logic.ensure_webhook())
@@ -113,10 +125,12 @@ async def lifespan(_app):
     db.init_firebase()
     _spawn(_startup_webhook())
     scheduler = asyncio.ensure_future(_scheduler())
+    link_expiry = asyncio.ensure_future(_link_expiry_loop())
     try:
         yield
     finally:
         scheduler.cancel()
+        link_expiry.cancel()
         if app_logic._app is not None:
             with contextlib.suppress(Exception):
                 await app_logic._app.shutdown()

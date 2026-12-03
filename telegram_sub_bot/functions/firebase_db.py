@@ -176,12 +176,19 @@ def _consume_link_code_sync(code: str, chat_id: int, title: str, telegram_user_i
             return LINK_NO_OWNER, None
 
         group_snap = group_ref.get(transaction=transaction)
-        if group_snap.exists and group_snap.to_dict().get("ownerUid") not in (None, owner_uid):
+        existing = group_snap.to_dict() if group_snap.exists else {}
+        # قروب مربوط ونشط بحساب آخر = محجوز. أما المنتهي/المفكوك فيمكن ربطه من جديد
+        if existing.get("ownerUid") not in (None, owner_uid) and existing.get("active", True):
             return LINK_TAKEN, None
 
         now = utcnow()
+        minutes = int(data.get("durationMinutes") or 0)
         group_data = {
             **({"prices": clean_prices(data.get("prices"))} if data.get("prices") else {}),
+            # مدة الربط: None = بدون حد (يبقى شغالاً حتى يفكه الأدمن)
+            "linkExpiresAt": now + dt.timedelta(minutes=minutes) if minutes > 0 else None,
+            "linkWarnDays": max(0, min(30, int(data.get("warnDays") or 0))),
+            "lastLinkWarnAt": None,
             "ownerUid": owner_uid,
             "ownerName": owner_snap.to_dict().get("name", ""),
             "title": title,
@@ -244,6 +251,20 @@ async def increment_blocked_messages(chat_id: int) -> None:
         await _run(_sync)
     except Exception:
         logger.debug("تعذر تحديث عداد الرسائل المحذوفة للقروب %s", chat_id)
+
+
+async def groups_expiring_before(when: dt.datetime) -> list[dict]:
+    """القروبات التي تنتهي مدة ربطها قبل `when` (استعلام بحقل واحد، بدون فهرس مركّب)."""
+    def _sync():
+        docs = db().collection("groups").where(filter=FieldFilter("linkExpiresAt", "<=", when)).stream()
+        return [d.to_dict() | {"id": d.id} for d in docs if d.to_dict().get("active", True)]
+
+    return await _run(_sync)
+
+
+async def expire_group_link(chat_id: int) -> None:
+    """انتهت مدة الربط: نوقف حماية القروب (يمكن ربطه من جديد بكود)."""
+    await update_group(chat_id, active=False, unlinkedAt=utcnow(), unlinkReason="expired", pinnedReminders=[])
 
 
 async def list_active_groups() -> list[dict]:

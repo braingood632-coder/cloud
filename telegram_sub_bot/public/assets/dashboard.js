@@ -199,12 +199,14 @@ function groups() {
     .map((g) => {
       const st = stats[g.id] || { active: 0, total: 0, revenue: 0 };
       let botStatus = '<span class="badge badge-good">يعمل</span>';
-      if (g.active === false) botStatus = '<span class="badge badge-bad">البوت خارج القروب</span>';
+      if (g.active === false) botStatus = g.unlinkReason === "expired"
+        ? '<span class="badge badge-bad">انتهت مدة التفعيل</span>' : '<span class="badge badge-bad">البوت خارج القروب</span>';
       else if (g.botIsAdmin === false) botStatus = '<span class="badge badge-bad">البوت ليس مشرفاً</span>';
       else if (g.canDelete === false) botStatus = '<span class="badge badge-warn">بدون صلاحية الحذف</span>';
       return `<tr>
         <td><b>${esc(g.title || "قروب")}</b><span class="sub ltr">${esc(g.id)}</span></td>
         <td>${botStatus}</td>
+        <td>${g.linkExpiresAt ? `حتى ${fmtDateTime(g.linkExpiresAt)}` : "بدون مدة"}</td>
         <td>${num(g.memberCount || 0)}</td>
         <td><b>${num(st.active)}</b></td>
         <td>${num(st.total)}</td>
@@ -221,7 +223,7 @@ function groups() {
     <div class="panel">
       <div class="panel-head"><h2>قروباتي (${state.groups.length})</h2></div>
       ${state.groups.length ? `<div class="table-wrap"><table><thead><tr>
-        <th>القروب</th><th>حالة البوت</th><th>الأعضاء</th><th>مشترك نشط</th><th>إجمالي الاشتراكات</th><th>أرباحك</th><th>رسائل محذوفة</th><th>التذكير</th><th>تاريخ الربط</th>
+        <th>القروب</th><th>حالة البوت</th><th>مدة التفعيل</th><th>الأعضاء</th><th>مشترك نشط</th><th>إجمالي الاشتراكات</th><th>أرباحك</th><th>رسائل محذوفة</th><th>التذكير</th><th>تاريخ الربط</th>
       </tr></thead><tbody>${rows}</tbody></table></div>` : '<div class="empty">لا توجد قروبات مربوطة بحسابك بعد.</div>'}
     </div>`;
 

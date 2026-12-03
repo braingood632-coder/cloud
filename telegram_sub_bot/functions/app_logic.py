@@ -414,10 +414,17 @@ async def scheduled_reminders() -> int:
     return await bot_handlers.run_reminders(app.bot)
 
 
+async def scheduled_link_expiry() -> int:
+    """كل دقيقة: فك ربط القروبات التي انتهت مدة تفعيل البوت فيها."""
+    app = await get_application()
+    return await bot_handlers.run_link_expiry(app.bot)
+
+
 async def scheduled_maintenance(now: Optional[dt.datetime] = None) -> dict:
     now = now or db.utcnow()
     app = await get_application()
     result = {"expired": await bot_handlers.run_expiry(app.bot)}
+    result["linkWarnings"] = await bot_handlers.run_link_warnings(app.bot, now)
     await db.sync_admin_roles()
     await bot_handlers.delete_due_warnings(app.bot)
     if now.hour % 6 == 0:
