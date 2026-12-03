@@ -57,6 +57,9 @@ ADMIN_STATUSES = (ChatMemberStatus.ADMINISTRATOR, ChatMemberStatus.OWNER)
 # رقم وهمي للقروب في أزرار الباقات = شراء من البوت مباشرة (بدون قروب) -> كود بعد الدفع
 CODE_GROUP_ID = 0
 
+# عندما يوقف الأدمن الاشتراكات في قروب
+SUBSCRIPTIONS_PAUSED_TEXT = "نعتذر! تم ايقاف الاشتراكات\n\nبامكانك التواصل مع مالك المجموعة"
+
 
 def _subscribe_url(bot_username: str, chat_id: int) -> str:
     return f"https://t.me/{bot_username}?start=sub_{chat_id}"
@@ -187,6 +190,9 @@ async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
         if group is None:
             await message.reply_text("عذراً، هذه المجموعة غير مفعّلة حالياً على البوت.")
             return
+        if group.get("subscriptionsPaused"):
+            await message.reply_text(SUBSCRIPTIONS_PAUSED_TEXT)
+            return
         await message.reply_text(**await _plans_message(group_id, group, user_id))
         return
 
@@ -281,6 +287,9 @@ async def choose_plan_callback(update: Update, context: ContextTypes.DEFAULT_TYP
     plan = db.group_plans(group).get(plan_key) if group else None  # بسعر هذا القروب
     if plan is None:
         await query.edit_message_text("عذراً، هذه الباقة أو هذا القروب لم يعد متاحاً.")
+        return
+    if group.get("subscriptionsPaused"):
+        await query.edit_message_text(SUBSCRIPTIONS_PAUSED_TEXT)
         return
 
     user = query.from_user
@@ -457,7 +466,7 @@ async def run_reminders(bot: Bot) -> int:
     """تُستدعى من الدالة المجدولة كل 30 دقيقة. ترجع عدد القروبات التي وصلها التذكير."""
     sent = 0
     for group in await db.list_active_groups():
-        if not group.get("remindersEnabled", True):
+        if not group.get("remindersEnabled", True) or group.get("subscriptionsPaused"):
             continue
         chat_id = int(group["id"])
         try:

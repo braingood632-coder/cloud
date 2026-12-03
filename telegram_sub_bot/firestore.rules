@@ -26,6 +26,11 @@ service cloud.firestore {
         && validPrice(p, 'plan_3m') && validPrice(p, 'plan_6m');
     }
 
+    // باقات القروب المخصصة: قائمة حتى 6 باقات (السيرفر يتحقق من كل باقة: الاسم/المدة/السعر)
+    function validPlans(p) {
+      return p is list && p.size() <= 6;
+    }
+
     function profileFields() {
       return ['name', 'phone', 'telegramUsername', 'bankName', 'iban', 'accountHolder', 'updatedAt'];
     }
@@ -53,8 +58,9 @@ service cloud.firestore {
     match /linkCodes/{code} {
       allow create: if isAdmin()
         && code.matches('^[A-Z0-9]{8}$')
-        && request.resource.data.keys().hasOnly(['ownerUid', 'createdAt', 'prices', 'durationMinutes', 'warnDays'])
+        && request.resource.data.keys().hasOnly(['ownerUid', 'createdAt', 'prices', 'plans', 'durationMinutes', 'warnDays'])
         && (!('prices' in request.resource.data) || validPrices(request.resource.data.prices))
+        && (!('plans' in request.resource.data) || validPlans(request.resource.data.plans))
         // مدة الربط بالدقائق (0 = بدون مدة، أقصى شيء سنة) وأيام التنبيه قبل الانتهاء
         && (!('durationMinutes' in request.resource.data) || (request.resource.data.durationMinutes is int
             && request.resource.data.durationMinutes >= 0 && request.resource.data.durationMinutes <= 527040))
@@ -72,9 +78,11 @@ service cloud.firestore {
       // صاحب القروب يشاهد فقط؛ الأدمن وحده يشغّل/يوقف التذكير أو يفك الربط
       allow update: if isAdmin()
         && request.resource.data.diff(resource.data).affectedKeys()
-             .hasOnly(['remindersEnabled', 'prices', 'linkExpiresAt', 'linkWarnDays', 'lastLinkWarnAt'])
+             .hasOnly(['remindersEnabled', 'subscriptionsPaused', 'prices', 'plans', 'linkExpiresAt', 'linkWarnDays', 'lastLinkWarnAt'])
         && (!('remindersEnabled' in request.resource.data) || request.resource.data.remindersEnabled is bool)
+        && (!('subscriptionsPaused' in request.resource.data) || request.resource.data.subscriptionsPaused is bool)
         && (!('prices' in request.resource.data) || validPrices(request.resource.data.prices))
+        && (!('plans' in request.resource.data) || validPlans(request.resource.data.plans))
         && (!('linkExpiresAt' in request.resource.data) || request.resource.data.linkExpiresAt == null
             || request.resource.data.linkExpiresAt is timestamp)
         && (!('linkWarnDays' in request.resource.data) || (request.resource.data.linkWarnDays is int
@@ -88,6 +96,20 @@ service cloud.firestore {
     match /subscriptions/{subId} {
       allow read: if signedIn() && (resource.data.ownerUid == request.auth.uid || isAdmin());
       allow write: if false;
+    }
+
+    // أكواد الاشتراك المؤقتة (مجانية) يولّدها الأدمن؛ تُستخدم مرة واحدة داخل أي قروب مربوط
+    match /redeemCodes/{code} {
+      allow create: if isAdmin()
+        && code.matches('^[A-HJ-NP-Z2-9]{8}$')
+        && request.resource.data.keys().hasOnly(['kind', 'days', 'used', 'createdAt', 'createdBy'])
+        && request.resource.data.kind == 'gift'
+        && request.resource.data.used == false
+        && request.resource.data.days is int && request.resource.data.days >= 1 && request.resource.data.days <= 3650
+        && request.resource.data.createdBy == request.auth.uid
+        && request.resource.data.createdAt == request.time;
+      allow read: if isAdmin();
+      allow update, delete: if false;
     }
 
     match /payouts/{payoutId} {

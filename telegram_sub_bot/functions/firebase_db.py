@@ -141,8 +141,42 @@ def clean_prices(prices) -> dict:
     return out
 
 
+MAX_GROUP_PLANS = 6
+
+
+def clean_plans(plans) -> list[dict]:
+    """
+    باقات مخصصة لقروب يحددها الأدمن: [{key, name, days, price}].
+    نتجاهل أي باقة ناقصة أو قيمها غير منطقية، وبحد أقصى 6 باقات.
+    """
+    out, seen = [], set()
+    for item in (plans or [])[:MAX_GROUP_PLANS]:
+        if not isinstance(item, dict):
+            continue
+        key = "".join(ch for ch in str(item.get("key") or "") if ch.isalnum() or ch == "_")[:20]
+        name = str(item.get("name") or "").strip()[:40]
+        try:
+            days = int(item.get("days"))
+            price = round(float(item.get("price")), 2)
+        except (TypeError, ValueError):
+            continue
+        if not key or key in seen or not name or not (1 <= days <= 3650) or not (1 <= price <= 10000):
+            continue
+        seen.add(key)
+        out.append({"key": key, "name": name, "days": days, "price": price})
+    return out
+
+
 def group_plans(group: Optional[dict]) -> dict:
-    """باقات القروب: نفس الباقات الافتراضية (المدة والاسم) بسعر القروب إن حدّده الأدمن."""
+    """
+    باقات القروب حسب ما حدده الأدمن:
+    - باقات مخصصة (plans) إن وُجدت: عددها وأسماؤها ومددها وأسعارها،
+    - وإلا الباقات الافتراضية بسعر القروب إن حدّده (prices).
+    """
+    custom_plans = clean_plans((group or {}).get("plans"))
+    if custom_plans:
+        return {p["key"]: {"name": p["name"], "days": p["days"], "price": p["price"],
+                           "label": f"{p['days']} يوم"} for p in custom_plans}
     custom = clean_prices((group or {}).get("prices"))
     return {key: {**plan, "price": custom.get(key, plan["price"])} for key, plan in PLANS.items()}
 
@@ -185,6 +219,7 @@ def _consume_link_code_sync(code: str, chat_id: int, title: str, telegram_user_i
         minutes = int(data.get("durationMinutes") or 0)
         group_data = {
             **({"prices": clean_prices(data.get("prices"))} if data.get("prices") else {}),
+            **({"plans": clean_plans(data.get("plans"))} if clean_plans(data.get("plans")) else {}),
             # مدة الربط: None = بدون حد (يبقى شغالاً حتى يفكه الأدمن)
             "linkExpiresAt": now + dt.timedelta(minutes=minutes) if minutes > 0 else None,
             "linkWarnDays": max(0, min(30, int(data.get("warnDays") or 0))),
@@ -471,6 +506,22 @@ async def cancel_unpaid(now: Optional[dt.datetime] = None) -> int:
     return await _run(_sync)
 
 
+async def active_subscription_dates(group_id: Optional[int] = None) -> list[tuple[dt.datetime, dt.datetime]]:
+    """(بداية، نهاية) لكل اشتراك نشط — للملفات العامة (تواريخ فقط بدون أي بيانات شخصية)."""
+    def _sync():
+        now = utcnow()
+        out = []
+        for d in db().collection("subscriptions").where(filter=FieldFilter("status", "==", "active")).stream():
+            s = d.to_dict()
+            if group_id is not None and int(s.get("groupId") or 0) != group_id:
+                continue
+            if s.get("endDate") and s["endDate"] >= now:
+                out.append((s.get("startDate") or s.get("paidAt") or s["endDate"], s["endDate"]))
+        return out
+
+    return await _run(_sync)
+
+
 async def list_user_active_subscriptions(telegram_user_id: int) -> list[dict]:
     def _sync():
         now = utcnow()
@@ -589,6 +640,54 @@ async def mark_code_order_paid(invoice_id: str, payment_id: Optional[str] = None
     return await _run(_mark_code_order_paid_sync, invoice_id, payment_id)
 
 
+def _redeem_gift_sync(client, code: str, code_ref, code_data: dict, telegram_user: dict, group_id: int, group: dict):
+    """
+    كود اشتراك مؤقت يولّده الأدمن من الموقع (مجاني): يُستخدم مرة واحدة في أي قروب مربوط،
+    ويعطي العضو اشتراكاً بالمدة المحددة فلا تُحذف رسائله حتى تنتهي.
+    """
+    days = max(1, min(3650, int(code_data.get("days") or 1)))
+    tg_id = int(telegram_user["id"])
+    current_end = _active_end_date_sync(tg_id, group_id)
+    now = utcnow()
+    start = current_end if current_end and current_end > now else now
+    end = start + dt.timedelta(days=days)
+    sub_ref = client.collection("subscriptions").document(f"gift_{code}")
+
+    @firestore.transactional
+    def txn(transaction):
+        fresh = code_ref.get(transaction=transaction).to_dict()
+        if fresh.get("used"):
+            return REDEEM_USED, None
+        sub = {
+            "invoiceId": f"gift_{code}",
+            "telegramUserId": tg_id,
+            "telegramName": telegram_user.get("name", ""),
+            "telegramUsername": telegram_user.get("username") or "",
+            "groupId": group_id,
+            "groupTitle": group.get("title", ""),
+            "ownerUid": group["ownerUid"],
+            "planKey": "gift",
+            "planName": f"كود مجاني ({days} يوم)",
+            "planDays": days,
+            "amount": 0.0,
+            "ownerShare": 0.0,
+            "commission": 0.0,
+            "status": "active",
+            "source": "gift",
+            "redeemCode": code,
+            "createdAt": now,
+            "paidAt": now,
+            "startDate": start,
+            "endDate": end,
+        }
+        transaction.set(sub_ref, sub)
+        transaction.update(code_ref, {"used": True, "usedBy": tg_id, "usedAt": now, "groupId": group_id,
+                                      "usedByName": telegram_user.get("name", ""), "groupTitle": group.get("title", "")})
+        return REDEEM_OK, sub
+
+    return txn(client.transaction())
+
+
 def _redeem_code_sync(code: str, telegram_user: dict, group_id: int) -> tuple[str, Optional[dict]]:
     client = db()
     code_ref = client.collection("redeemCodes").document(code)
@@ -602,6 +701,9 @@ def _redeem_code_sync(code: str, telegram_user: dict, group_id: int) -> tuple[st
     group = group_snap.to_dict() if group_snap.exists else None
     if group is None or not group.get("active", True):
         return REDEEM_NO_GROUP, None
+
+    if code_snap.to_dict().get("kind") == "gift":
+        return _redeem_gift_sync(client, code, code_ref, code_snap.to_dict(), telegram_user, int(group_id), group)
 
     invoice_id = code_snap.to_dict()["invoiceId"]
     order_ref = client.collection("codeOrders").document(invoice_id)

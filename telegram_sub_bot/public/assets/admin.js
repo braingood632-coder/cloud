@@ -5,13 +5,14 @@ import {
 } from "/assets/common.js";
 import {
   CFG, auth, db, configured, onAuthStateChanged, signOut, doc, getDoc, setDoc, updateDoc, addDoc, deleteDoc,
-  collection, onSnapshot, serverTimestamp, reload, sendEmailVerification,
+  collection, query, where, onSnapshot, serverTimestamp, reload, sendEmailVerification,
 } from "/assets/firebase.js";
 
 const PAGES = [
   ["overview", "نظرة عامة", "📊"],
   ["accounts", "الحسابات", "🔐"],
   ["link", "ربط قروب", "🔗"],
+  ["codes", "أكواد الاشتراك", "🎟️"],
   ["owners", "أصحاب القروبات", "👑"],
   ["groups", "كل القروبات", "👥"],
   ["subs", "كل الاشتراكات", "🧾"],
@@ -85,11 +86,90 @@ if (configured) {
 function render() {
   if (state.loaded < 4) return;
   // لا نعيد رسم صفحات النماذج أثناء الكتابة فيها
-  if ((page() === "accounts" && $("#newUserForm")) || (page() === "link" && $("#linkPanel")) || (page() === "groups" && ($("#priceForm") || $("#durForm")))) {
+  if ((page() === "accounts" && $("#newUserForm")) || (page() === "link" && $("#linkPanel")) || (page() === "codes" && $("#giftForm"))
+    || (page() === "groups" && ($("#priceForm") || $("#durForm")))) {
     if (page() === "link") checkLinked();
     return;
   }
-  ({ overview, accounts, link, owners, groups, subs, payouts })[page()]();
+  ({ overview, accounts, link, codes, owners, groups, subs, payouts })[page()]();
+}
+
+// ---------------------------------------------------------------------------
+// أكواد الاشتراك المؤقتة (مجانية): كود جديد كل مرة، يُستخدم مرة واحدة داخل أي قروب مربوط
+// ---------------------------------------------------------------------------
+const GIFT_DURATIONS = [[7, "أسبوع"], [14, "أسبوعين"], [30, "شهر"], [60, "شهرين"], [90, "3 أشهر"], [120, "4 أشهر"], [180, "6 أشهر"], [365, "سنة"]];
+const giftLabel = (days) => (GIFT_DURATIONS.find(([d]) => d === days) || [0, `${days} يوم`])[1];
+let giftCodes = [];
+let giftUnsub = null;
+let lastGift = null;
+
+function listenGiftCodes() {
+  if (giftUnsub) return;
+  giftUnsub = onSnapshot(query(collection(db, "redeemCodes"), where("kind", "==", "gift")), (s) => {
+    giftCodes = s.docs.map((d) => ({ id: d.id, ...d.data() }))
+      .sort((a, b) => (toDate(b.createdAt) || 0) - (toDate(a.createdAt) || 0));
+    if (page() === "codes") drawGiftList();
+  }, onErr);
+}
+
+const fmtGift = (c) => `${c.slice(0, 4)}-${c.slice(4)}`;
+
+function codes() {
+  listenGiftCodes();
+  $("#main").innerHTML = `
+    ${head("أكواد الاشتراك", "كود مؤقت لمرة واحدة: العضو يكتبه داخل أي قروب مربوط، والبوت يفعّل له اشتراك مجاني بالمدة اللي تختارها ولا تُحذف رسائله لين تخلص.")}
+    <div class="panel">
+      <form id="giftForm">
+        <span class="field-title">⏳ مدة الاشتراك</span>${chips("gf_days", GIFT_DURATIONS, 30)}
+        <button class="btn btn-primary" type="submit" style="margin-top:14px">🎟️ إنشاء كود جديد</button>
+      </form>
+      <div id="giftResult">${lastGift ? giftBox(lastGift) : ""}</div>
+    </div>
+    <div class="panel"><div class="panel-head"><h2>الأكواد اللي سويتها</h2></div><div id="giftList"></div></div>`;
+  drawGiftList();
+  bindGiftCopy();
+  $("#giftForm").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const days = chipValue("gf_days") || 30;
+    for (let i = 0; i < 3; i++) {
+      const code = newLinkCode();
+      try {
+        await setDoc(doc(db, "redeemCodes", code), { kind: "gift", days, used: false, createdAt: serverTimestamp(), createdBy: state.user.uid });
+        lastGift = { code, days };
+        $("#giftResult").innerHTML = giftBox(lastGift);
+        bindGiftCopy();
+        toast("تم إنشاء الكود ✅");
+        return;
+      } catch (err) { if (i === 2) onErr(err); }
+    }
+  });
+}
+
+function giftBox({ code, days }) {
+  return `<div class="link-box" style="margin-top:16px">
+    <div class="panel-head"><h2>كود جديد — ${esc(giftLabel(days))}</h2></div>
+    <div style="display:flex;gap:12px;align-items:center;flex-wrap:wrap">
+      <span class="code ltr" dir="ltr" id="giftCode" style="user-select:all;cursor:pointer" title="اضغط للنسخ">${fmtGift(code)}</span>
+      <button class="btn btn-outline btn-sm" type="button" id="giftCopy">نسخ الكود</button></div>
+    <p class="muted" style="margin-top:10px">أرسله للعضو، ويكتبه داخل القروب. الكود يُستخدم مرة واحدة فقط.</p></div>`;
+}
+
+function bindGiftCopy() {
+  const copy = () => lastGift && navigator.clipboard?.writeText(fmtGift(lastGift.code)).then(() => toast("تم نسخ الكود"));
+  $("#giftCopy")?.addEventListener("click", copy);
+  $("#giftCode")?.addEventListener("click", copy);
+}
+
+function drawGiftList() {
+  const box = $("#giftList");
+  if (!box) return;
+  box.innerHTML = giftCodes.length ? `<div class="table-wrap"><table>
+    <thead><tr><th>الكود</th><th>المدة</th><th>الحالة</th><th>استخدمه</th><th>القروب</th><th>تاريخ الإنشاء</th></tr></thead>
+    <tbody>${giftCodes.map((c) => `<tr><td class="ltr"><b>${fmtGift(c.id)}</b></td><td>${esc(giftLabel(c.days))}</td>
+      <td>${c.used ? '<span class="badge badge-muted">مستخدم</span>' : '<span class="badge badge-good">متاح</span>'}</td>
+      <td>${esc(c.usedByName || (c.usedBy ? String(c.usedBy) : "-"))}</td><td>${esc(c.groupTitle || "-")}</td>
+      <td>${fmtDateTime(c.createdAt)}</td></tr>`).join("")}</tbody></table></div>`
+    : '<div class="empty">لا توجد أكواد بعد</div>';
 }
 
 // ---------------------------------------------------------------------------
@@ -283,6 +363,69 @@ const pricesText = (g) => planEntries().map(([key, p]) => {
   return `<span class="sub">${esc(p.label || p.name)}: <b>${num(custom ? g.prices[key] : p.price)}</b> ر.س${custom ? "" : " <small class='muted'>(افتراضي)</small>"}</span>`;
 }).join("");
 
+// ---------------------------------------------------------------------------
+// محرّر باقات القروب: إضافة / حذف / تعديل (الاسم، المدة بالأيام، السعر)
+// ---------------------------------------------------------------------------
+const MAX_PLANS = 6;
+
+// باقات القروب كما يراها البوت: المخصصة إن وُجدت، وإلا الافتراضية بسعر القروب
+function effectivePlans(g) {
+  if (Array.isArray(g?.plans) && g.plans.length) return g.plans.map((p) => ({ ...p }));
+  return planEntries().map(([key, p]) => ({ key, name: p.name, days: p.days, price: g?.prices?.[key] ?? p.price }));
+}
+
+function planRow(p) {
+  return `<div class="plan-row" data-key="${esc(p.key || "")}" style="display:flex;gap:8px;flex-wrap:wrap;align-items:flex-end;margin-bottom:8px">
+    <div class="field" style="flex:2;min-width:140px;margin:0"><label>اسم الباقة</label><input class="pl-name" maxlength="40" value="${esc(p.name || "")}" placeholder="الباقة الذهبية" /></div>
+    <div class="field" style="flex:1;min-width:90px;margin:0"><label>المدة (يوم)</label><input class="pl-days ltr" type="number" inputmode="numeric" min="1" max="3650" value="${esc(p.days ?? "")}" placeholder="30" /></div>
+    <div class="field" style="flex:1;min-width:90px;margin:0"><label>السعر (ريال)</label><input class="pl-price ltr" type="number" inputmode="decimal" min="1" max="10000" step="any" value="${esc(p.price ?? "")}" placeholder="50" /></div>
+    <button type="button" class="btn btn-danger btn-sm pl-del" title="حذف الباقة">🗑️ حذف</button>
+  </div>`;
+}
+
+function planEditor(prefix, plans) {
+  return `<span class="field-title">📦 باقات الاشتراك لهذا القروب</span>
+    <div id="${prefix}_plans">${plans.map(planRow).join("")}</div>
+    <button type="button" class="btn btn-outline btn-sm" id="${prefix}_add">➕ إضافة باقة</button>
+    <small class="muted" style="display:block;margin-top:6px">حتى ${MAX_PLANS} باقات. احذف اللي ما تبيها، أو خلّ باقة وحدة بس.</small>`;
+}
+
+function bindPlanEditor(prefix) {
+  const box = $(`#${prefix}_plans`);
+  if (!box) return;
+  box.addEventListener("click", (e) => {
+    const del = e.target.closest(".pl-del");
+    if (!del) return;
+    if (box.querySelectorAll(".plan-row").length <= 1) return toast("لازم تبقى باقة وحدة على الأقل");
+    del.closest(".plan-row").remove();
+  });
+  $(`#${prefix}_add`)?.addEventListener("click", () => {
+    if (box.querySelectorAll(".plan-row").length >= MAX_PLANS) return toast(`الحد الأقصى ${MAX_PLANS} باقات`);
+    box.insertAdjacentHTML("beforeend", planRow({ key: "", name: "", days: "", price: "" }));
+  });
+}
+
+// يرجع قائمة الباقات أو null إذا فيه خانة غلط
+function readPlans(prefix) {
+  const rows = [...document.querySelectorAll(`#${prefix}_plans .plan-row`)];
+  const out = [];
+  for (const row of rows) {
+    const name = row.querySelector(".pl-name").value.trim();
+    const days = Number(normDigits(row.querySelector(".pl-days").value));
+    const price = Number(normDigits(row.querySelector(".pl-price").value));
+    if (!name) { toast("اكتب اسم كل باقة"); return null; }
+    if (!(Number.isInteger(days) && days >= 1 && days <= 3650)) { toast(`مدة الباقة «${name}» لازم تكون عدد أيام صحيح`); return null; }
+    if (!(price >= 1 && price <= 10000)) { toast(`سعر الباقة «${name}» لازم يكون بين 1 و 10000 ريال`); return null; }
+    const key = row.dataset.key || "p" + crypto.getRandomValues(new Uint32Array(1))[0].toString(36);
+    out.push({ key, name, days, price: Math.round(price * 100) / 100 });
+  }
+  if (!out.length) { toast("لازم باقة وحدة على الأقل"); return null; }
+  return out;
+}
+
+const plansText = (g) => effectivePlans(g).map((p) =>
+  `<span class="sub">${esc(p.name)} — ${num(p.days)} يوم — <b>${num(p.price)}</b> ر.س</span>`).join("");
+
 function checkLinked() {
   if (!pendingLink) return;
   const fresh = state.groups.find((g) => g.ownerUid === pendingLink.ownerUid && !pendingLink.knownGroups.has(g.id));
@@ -309,11 +452,11 @@ function link() {
           <option value="">— اختر الحساب —</option>
           ${owners.map((o) => `<option value="${esc(o.id)}" ${pendingLink?.ownerUid === o.id ? "selected" : ""}>${esc(o.name)} — ${esc(loginName(o))}</option>`).join("")}
         </select></div>
-        ${priceInputs("lp", null)}
+        <div style="flex-basis:100%">${planEditor("lp", effectivePlans(null))}</div>
         <div style="flex-basis:100%">${durationPicker("lk")}</div>
         <button class="btn btn-primary" type="submit">🔗 إنشاء كود ربط</button>
       </form>
-      <p class="muted" style="margin-top:6px">أسعار الباقات لهذا القروب اختيارية — اتركها فاضية لاستخدام السعر الافتراضي، وتقدر تعدّلها بعدين من «كل القروبات».</p>
+      <p class="muted" style="margin-top:6px">الباقات تنحفظ مع الكود وتصير باقات القروب بعد الربط، وتقدر تعدّلها بعدين من «كل القروبات».</p>
       ${pendingLink ? `<div class="link-box">
         <div class="panel-head"><h2>كود الربط لحساب «${esc(owner?.name || "")}» — مدة التفعيل: ${esc(durationLabel(pendingLink.durationMinutes || 0))}</h2><span class="muted" id="countdown"></span></div>
         <div style="display:flex;gap:12px;align-items:center;flex-wrap:wrap"><span class="code ltr" id="linkCmd" dir="ltr" title="اضغط للنسخ" style="user-select:all;cursor:pointer">/link ${pendingLink.code}</span>
@@ -331,17 +474,14 @@ function link() {
     e.preventDefault();
     const ownerUid = $("#linkOwner").value;
     if (!ownerUid) return toast("اختر حساب صاحب القروب");
-    const prices = readPrices("lp");
-    if (prices === null) return;
+    const plans = readPlans("lp");
+    if (plans === null) return;
     const durationMinutes = chipValue("lk_dur");
     const warnDays = chipValue("lk_warn");
     for (let i = 0; i < 3; i++) {
       const code = newLinkCode();
       try {
-        await setDoc(doc(db, "linkCodes", code), {
-          ownerUid, createdAt: serverTimestamp(), durationMinutes, warnDays,
-          ...(Object.keys(prices).length ? { prices } : {}),
-        });
+        await setDoc(doc(db, "linkCodes", code), { ownerUid, createdAt: serverTimestamp(), durationMinutes, warnDays, plans });
         pendingLink = { code, ownerUid, durationMinutes, createdAt: Date.now(), knownGroups: new Set(state.groups.filter((g) => g.ownerUid === ownerUid).map((g) => g.id)) };
         link();
         return;
@@ -350,6 +490,7 @@ function link() {
   });
   const copyCmd = () => navigator.clipboard?.writeText(`/link ${pendingLink.code}`).then(() => toast("تم نسخ الأمر: /link " + pendingLink.code));
   $("#copyCode")?.addEventListener("click", copyCmd);
+  bindPlanEditor("lp");
   $("#linkCmd")?.addEventListener("click", copyCmd);
 
   clearInterval(linkTimer);
@@ -470,27 +611,29 @@ function groups() {
         <div style="display:flex;gap:10px;margin-top:14px"><button class="btn btn-primary" type="submit">حفظ</button>
         <button class="btn btn-outline" type="button" id="durCancel">إلغاء</button></div>
       </form></div>` : ""}
-    ${editing ? `<div class="panel" id="pricePanel"><div class="panel-head"><h2>💰 أسعار الباقات — ${esc(editing.title || "")}</h2></div>
-      <form id="priceForm" class="filters" style="align-items:flex-end">
-        ${priceInputs("gp", editing.prices || {})}
-        <button class="btn btn-primary" type="submit">حفظ الأسعار</button>
-        <button class="btn btn-outline" type="button" id="priceCancel">إلغاء</button>
+    ${editing ? `<div class="panel" id="pricePanel"><div class="panel-head"><h2>📦 باقات القروب — ${esc(editing.title || "")}</h2></div>
+      <form id="priceForm">
+        ${planEditor("gp", effectivePlans(editing))}
+        <div style="display:flex;gap:10px;margin-top:14px"><button class="btn btn-primary" type="submit">حفظ الباقات</button>
+        <button class="btn btn-outline" type="button" id="priceCancel">إلغاء</button></div>
       </form>
-      <p class="muted" style="margin-top:6px">اترك الخانة فاضية لاستخدام السعر الافتراضي. السعر الجديد يطلع للأعضاء في البوت خلال دقيقة، والاشتراكات السابقة ما تتغير.</p></div>` : ""}
+      <p class="muted" style="margin-top:6px">التعديل يطلع للأعضاء في البوت خلال دقيقة، والاشتراكات السابقة ما تتغير.</p></div>` : ""}
     <div class="panel"><div class="table-wrap"><table>
-      <thead><tr><th>القروب</th><th>صاحبه</th><th>الحالة</th><th>مدة الربط</th><th>الأسعار</th><th>الأعضاء</th><th>مشترك نشط</th><th>رسائل محذوفة</th><th>التذكير</th><th>تاريخ الربط</th><th></th></tr></thead>
+      <thead><tr><th>القروب</th><th>صاحبه</th><th>الحالة</th><th>الاشتراكات</th><th>مدة الربط</th><th>الباقات</th><th>الأعضاء</th><th>مشترك نشط</th><th>رسائل محذوفة</th><th>التذكير</th><th>تاريخ الربط</th><th></th></tr></thead>
       <tbody>${state.groups.map((g) => {
         const active = state.subs.filter((s) => String(s.groupId) === g.id && isActive(s, now)).length;
         const st = g.active === false ? '<span class="badge badge-bad">البوت خارج القروب</span>'
           : g.canDelete === false ? '<span class="badge badge-warn">بدون صلاحية حذف</span>' : '<span class="badge badge-good">يعمل</span>';
         return `<tr><td><b>${esc(g.title)}</b><span class="sub ltr">${esc(g.id)}</span></td><td>${esc(ownerName(g.ownerUid))}</td><td>${st}</td>
+          <td><label class="switch" title="إيقاف/تشغيل الاشتراكات الجديدة في هذا القروب"><input type="checkbox" data-subs="${esc(g.id)}" ${g.subscriptionsPaused ? "" : "checked"}/><span></span></label>
+            <span class="sub">${g.subscriptionsPaused ? "موقوفة" : "مفعّلة"}</span></td>
           <td>${expiryText(g)}${g.active === false ? "" : `<button class="btn btn-outline btn-sm" style="margin-top:6px" data-dur="${esc(g.id)}">تعديل المدة</button>`}</td>
-          <td>${pricesText(g)}<button class="btn btn-outline btn-sm" style="margin-top:6px" data-prices="${esc(g.id)}">تعديل الأسعار</button></td>
+          <td>${plansText(g)}<button class="btn btn-outline btn-sm" style="margin-top:6px" data-prices="${esc(g.id)}">تعديل الباقات</button></td>
           <td>${num(g.memberCount || 0)}</td><td>${num(active)}</td><td>${num(g.blockedMessages || 0)}</td>
           <td><label class="switch" title="رسالة التذكير كل 30 دقيقة"><input type="checkbox" data-remind="${esc(g.id)}" ${g.remindersEnabled !== false ? "checked" : ""}/><span></span></label></td>
           <td>${fmtDate(g.linkedAt)}</td>
           <td><button class="btn btn-danger btn-sm" data-unlink="${esc(g.id)}">فك الربط</button></td></tr>`;
-      }).join("") || '<tr><td colspan="11" class="empty">لا توجد قروبات</td></tr>'}</tbody>
+      }).join("") || '<tr><td colspan="12" class="empty">لا توجد قروبات</td></tr>'}</tbody>
     </table></div></div>`;
   $$("[data-prices]").forEach((b) => b.addEventListener("click", () => { priceEditFor = b.dataset.prices; durEditFor = null; groups(); window.scrollTo(0, 0); }));
   $$("[data-dur]").forEach((b) => b.addEventListener("click", () => { durEditFor = b.dataset.dur; priceEditFor = null; groups(); window.scrollTo(0, 0); }));
@@ -518,17 +661,24 @@ function groups() {
     } catch (err) { onErr(err); }
   });
   $("#priceCancel")?.addEventListener("click", () => { priceEditFor = null; groups(); });
+  bindPlanEditor("gp");
   $("#priceForm")?.addEventListener("submit", async (e) => {
     e.preventDefault();
-    const prices = readPrices("gp");
-    if (prices === null) return;
+    const plans = readPlans("gp");
+    if (plans === null) return;
     try {
-      await updateDoc(doc(db, "groups", priceEditFor), { prices });
-      toast("تم حفظ أسعار القروب ✅");
+      await updateDoc(doc(db, "groups", priceEditFor), { plans });
+      toast("تم حفظ باقات القروب ✅");
       priceEditFor = null;
       groups();
     } catch (err) { onErr(err); }
   });
+  $$("[data-subs]").forEach((el) => el.addEventListener("change", async () => {
+    try {
+      await updateDoc(doc(db, "groups", el.dataset.subs), { subscriptionsPaused: !el.checked });
+      toast(el.checked ? "تم تشغيل الاشتراكات في القروب" : "تم إيقاف الاشتراكات في القروب");
+    } catch (err) { onErr(err); el.checked = !el.checked; }
+  }));
   $$("[data-remind]").forEach((el) => el.addEventListener("change", async () => {
     try {
       await updateDoc(doc(db, "groups", el.dataset.remind), { remindersEnabled: el.checked });

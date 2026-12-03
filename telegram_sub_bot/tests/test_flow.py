@@ -424,6 +424,79 @@ async def test_full_flow(monkeypatch):
     assert db.db().collection("groups").document(str(GROUP_ID)).get().to_dict()["pinnedReminders"] == [3, 4, 5, 6, 7, 8, 9]
     assert [c.kwargs["message_id"] for c in pin_ctx.bot.unpin_chat_message.call_args_list] == [1, 2]
 
+    # --- باقات مخصصة لكل قروب: حذف/إضافة/تعديل ---
+    custom = [{"key": "p1", "name": "باقة شهر", "days": 30, "price": 25},
+              {"key": "p2", "name": "باقة سنة", "days": 365, "price": 200},
+              {"key": "p3", "name": "VIP", "days": 90, "price": 99.5},
+              {"key": "", "name": "ناقصة", "days": 5, "price": 5}]          # بدون مفتاح -> تُتجاهل
+    assert [p["key"] for p in db.clean_plans(custom)] == ["p1", "p2", "p3"]
+    db.db().collection("groups").document(str(GROUP_ID)).update({"plans": custom[:3]})
+    db.clear_caches()
+    upd = make_update(MEMBER_TG, chat_type=ChatType.PRIVATE, chat_id=MEMBER_TG)
+    await bot_handlers.start_command(upd, make_ctx([f"sub_{GROUP_ID}"]))
+    kb = str(upd.effective_message.reply_text.call_args.kwargs["reply_markup"].to_dict())
+    assert "باقة شهر -> 25 ريال -> 30 يوم" in kb and "VIP -> 99.5 ريال -> 90 يوم" in kb and "plan_6m" not in kb
+    known = set(invoices)
+    await choose("p3")
+    last = (set(invoices) - known).pop()
+    assert invoices[last]["amount"] == 9950
+    sub_c = db.db().collection("subscriptions").document(last).get().to_dict()
+    assert sub_c["planName"] == "VIP" and sub_c["planDays"] == 90 and sub_c["amount"] == 99.5
+    # باقة وحدة بس
+    db.db().collection("groups").document(str(GROUP_ID)).update({"plans": [custom[0]]})
+    db.clear_caches()
+    upd = make_update(MEMBER_TG, chat_type=ChatType.PRIVATE, chat_id=MEMBER_TG)
+    await bot_handlers.start_command(upd, make_ctx([f"sub_{GROUP_ID}"]))
+    rows = upd.effective_message.reply_text.call_args.kwargs["reply_markup"].to_dict()["inline_keyboard"]
+    assert len(rows) == 1
+    # الباقات تنتقل مع كود الربط
+    create_code("PLAN2345", owner_uid)
+    db.db().collection("linkCodes").document("PLAN2345").update({"plans": custom[1:3]})
+    status, g_pl = await db.consume_link_code("PLAN2345", -100333, "قروب باقات", ADMIN_TG)
+    assert status == db.LINK_OK and [p["key"] for p in g_pl["plans"]] == ["p2", "p3"]
+    db.db().collection("groups").document("-100333").update({"active": False})
+
+    # --- إيقاف الاشتراكات في القروب ---
+    db.db().collection("groups").document(str(GROUP_ID)).update({"subscriptionsPaused": True})
+    db.clear_caches()
+    upd = make_update(MEMBER_TG, chat_type=ChatType.PRIVATE, chat_id=MEMBER_TG)
+    await bot_handlers.start_command(upd, make_ctx([f"sub_{GROUP_ID}"]))
+    assert upd.effective_message.reply_text.call_args.args[0] == bot_handlers.SUBSCRIPTIONS_PAUSED_TEXT
+    q = await choose("p1")
+    assert q.edit_message_text.call_args.args[0] == bot_handlers.SUBSCRIPTIONS_PAUSED_TEXT
+    assert await bot_handlers.run_reminders(make_ctx().bot) == 0   # لا تذكير أثناء الإيقاف
+    db.db().collection("groups").document(str(GROUP_ID)).update({"subscriptionsPaused": False})
+    db.clear_caches()
+
+    # --- كود اشتراك مؤقت مجاني من الأدمن: مرة واحدة، يمنع الحذف حتى ينتهي ---
+    gift = "GFTA2345"
+    db.db().collection("redeemCodes").document(gift).set({"kind": "gift", "days": 14, "used": False, "createdAt": db.utcnow(), "createdBy": "x"})
+    upd = make_update(777)
+    upd.effective_message.text = "gfta-2345"
+    ctx = make_ctx(members=admins)
+    await bot_handlers.guard_group_messages(upd, ctx)
+    upd.effective_message.delete.assert_not_awaited()
+    assert "تم تفعيل اشتراكك" in ctx.bot.send_message.call_args.kwargs["text"]
+    gs = db.db().collection("subscriptions").document(f"gift_{gift}").get().to_dict()
+    assert gs["amount"] == 0 and gs["planDays"] == 14 and gs["telegramUserId"] == 777 and 13 <= (gs["endDate"] - db.utcnow()).days <= 14
+    db.clear_caches()
+    upd = make_update(777)
+    upd.effective_message.text = "مرحبا"
+    await bot_handlers.guard_group_messages(upd, make_ctx(members=admins))
+    upd.effective_message.delete.assert_not_awaited()
+    upd = make_update(778)
+    upd.effective_message.text = gift
+    ctx = make_ctx(members=admins)
+    await bot_handlers.guard_group_messages(upd, ctx)
+    assert "مستخدم مسبقاً" in ctx.bot.send_message.call_args.kwargs["text"]
+
+    # --- ملفات تواريخ الاشتراكات العامة ---
+    ends = await app_logic.subscription_dates_file("end", None)
+    starts = await app_logic.subscription_dates_file("start", str(GROUP_ID))
+    assert ends and all(list(r) == ["Subscription End: Day"] for r in ends)
+    assert starts and all(list(r) == ["Subscription Start: Day"] for r in starts)
+    assert ", 20" in ends[0]["Subscription End: Day"]
+
     # --- config.js ---
     js = await app_logic.config_js({"firestore": "", "auth": ""})
     assert "window.CLOUD_CONFIG" in js and "CloudTestBot" in js and "plan_3m" in js
@@ -437,7 +510,7 @@ async def test_full_flow(monkeypatch):
     for doc in db.db().collection("subscriptions").where("status", "==", "active").stream():
         doc.reference.update({"endDate": db.utcnow() - dt.timedelta(minutes=1)})
     ctx = make_ctx()
-    assert await bot_handlers.run_expiry(ctx.bot) == 3
+    assert await bot_handlers.run_expiry(ctx.bot) == 4  # 3 مدفوعة + كود مجاني
     statuses = {d.id: d.to_dict()["status"] for d in db.db().collection("subscriptions").stream()}
     assert statuses["inv_1"] == "expired" and statuses["inv_2"] == "expired"
     upd = make_update(MEMBER_TG)

@@ -126,6 +126,17 @@
   </div>
 </section>
 
+<section class="block" id="files">
+  <div class="container center">
+    <h2 class="section-title">📥 ملفات الاشتراكات</h2>
+    <p class="section-sub">حمّل بضغطة ملف بتواريخ الاشتراكات النشطة (تواريخ فقط، بدون أي أسماء أو بيانات شخصية).</p>
+    <div class="hero-actions" style="justify-content:center">
+      <a class="btn btn-primary" id="endFile" href="#" download>📅 تواريخ انتهاء الاشتراكات</a>
+      <a class="btn btn-outline" id="startFile" href="#" download>🗓️ تواريخ بداية الاشتراكات</a>
+    </div>
+  </div>
+</section>
+
 <section class="block" id="terms">
   <div class="container">
     <h2 class="section-title">📜 شروط الخدمة وسياسة الاسترجاع<br/>(Terms &amp; Refund Policy)</h2>
@@ -179,6 +190,11 @@
       <dt>المميزات</dt><dd>صلاحية كاملة للنشر في المجموعة المستهدفة، دعم فني متواصل، وتفعيل فوري.</dd></dl>
       <div class="note">الاشتراك يتم من داخل البوت في القروب</div>
     </div>`).join("");
+
+  // ملفات الاشتراكات من السيرفر (تُحمَّل مباشرة)
+  const apiBase = (cfg.apiBase || "").replace(/\/$/, "");
+  document.getElementById("endFile").href = `${apiBase}/files/subscription-end-dates.json`;
+  document.getElementById("startFile").href = `${apiBase}/files/subscription-start-dates.json`;
 
   if (cfg.supportUsername) {
     document.getElementById("supportHandle").textContent = "@" + cfg.supportUsername;

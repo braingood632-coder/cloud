@@ -414,6 +414,31 @@ async def scheduled_reminders() -> int:
     return await bot_handlers.run_reminders(app.bot)
 
 
+_SA_TZ = dt.timedelta(hours=3)  # توقيت السعودية
+
+
+def _day_label(value: dt.datetime) -> str:
+    local = value + _SA_TZ
+    return f"{local:%A}, {local:%B} {local.day}, {local.year}"
+
+
+async def subscription_dates_file(kind: str, group_raw: Optional[str]) -> list[dict]:
+    """
+    ملف عام للتحميل: تواريخ انتهاء (أو بداية) الاشتراكات النشطة مرتبة،
+    بالشكل: [{"Subscription End: Day": "Sunday, January 10, 2027"}, ...]
+    """
+    db.init_firebase()
+    group_id = None
+    if group_raw:
+        try:
+            group_id = int(group_raw)
+        except ValueError:
+            group_id = None
+    pairs = await db.active_subscription_dates(group_id)
+    index, label = (1, "Subscription End: Day") if kind == "end" else (0, "Subscription Start: Day")
+    return [{label: _day_label(d)} for d in sorted(p[index] for p in pairs)]
+
+
 async def scheduled_link_expiry() -> int:
     """كل دقيقة: فك ربط القروبات التي انتهت مدة تفعيل البوت فيها."""
     app = await get_application()

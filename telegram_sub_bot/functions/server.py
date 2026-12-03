@@ -25,6 +25,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import datetime as dt
+import json
 import logging
 import os
 import time
@@ -219,6 +220,22 @@ async def admin_users(req: Request) -> Response:
     return _cors(JSONResponse(body, status_code=status))
 
 
+async def subscription_dates(req: Request) -> Response:
+    """ملفات عامة للتحميل بضغطة: تواريخ انتهاء/بداية الاشتراكات (بدون أسماء أو أي بيانات شخصية)."""
+    name = req.path_params["kind"]
+    if name not in ("subscription-end-dates", "subscription-start-dates"):
+        return PlainTextResponse("not found", status_code=404)
+    kind = "end" if name == "subscription-end-dates" else "start"
+    rows = await app_logic.subscription_dates_file(kind, req.query_params.get("g"))
+    # نفس الشكل المعتاد: سطر لكل اشتراك {"Subscription End: Day":"Sunday, January 10, 2027"}
+    body = "[\n" + ",\n".join(json.dumps(r, ensure_ascii=False, separators=(",", ":")) for r in rows) + "\n]"
+    return Response(body, media_type="application/json; charset=utf-8", headers={
+        "Content-Disposition": f'attachment; filename="{req.path_params["kind"]}.json"',
+        "Access-Control-Allow-Origin": "*",
+        "Cache-Control": "no-store",
+    })
+
+
 async def setup_webhook(_req: Request) -> Response:
     try:
         return JSONResponse(await app_logic.ensure_webhook())
@@ -238,6 +255,7 @@ app = Starlette(
         Route("/api/claim-admin", claim_admin, methods=["POST", "OPTIONS"]),
         Route("/api/setup-webhook", setup_webhook),
         Route("/api/admin/users", admin_users, methods=["POST", "OPTIONS"]),
+        Route("/files/{kind:str}.json", subscription_dates, methods=["GET"]),
     ],
     lifespan=lifespan,
 )
