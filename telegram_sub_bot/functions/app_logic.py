@@ -402,15 +402,22 @@ def admin_users_sync(id_token: str, payload: dict) -> tuple[int, dict]:
 # المهام المجدولة
 # ---------------------------------------------------------------------------
 
-async def scheduled_reminders() -> int:
-    app = await get_application()
-    # كل نصف ساعة: إلغاء الفواتير التي انتهت مهلة دفعها (30 دقيقة) ولم تُدفع
+async def scheduled_cancel_unpaid() -> int:
+    """كل نصف ساعة: إلغاء الفواتير التي انتهت مهلة دفعها (30 دقيقة) ولم تُدفع."""
     try:
         canceled = await db.cancel_unpaid()
         if canceled:
             logger.info("تم إلغاء %s فاتورة غير مدفوعة بعد انتهاء المهلة", canceled)
+        return canceled
     except Exception:
         logger.exception("تعذر إلغاء الفواتير غير المدفوعة")
+        return 0
+
+
+async def scheduled_reminders() -> int:
+    """كل ساعة: رسالة «الاشتراك إلزامي» في القروبات (+ إلغاء الفواتير المنتهية)."""
+    app = await get_application()
+    await scheduled_cancel_unpaid()
     return await bot_handlers.run_reminders(app.bot)
 
 

@@ -483,7 +483,7 @@ def build_reminder_text(group_title: str) -> str:
 
 
 async def run_reminders(bot: Bot) -> int:
-    """تُستدعى من الدالة المجدولة كل 30 دقيقة. ترجع عدد القروبات التي وصلها التذكير."""
+    """تُستدعى من الدالة المجدولة كل ساعة. ترجع عدد القروبات التي وصلها التذكير."""
     sent = 0
     for group in await db.list_active_groups():
         if group.get("subscriptionsPaused"):

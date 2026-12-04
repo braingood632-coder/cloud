@@ -7,7 +7,7 @@ main.py — دوال Firebase (Cloud Functions, Python)
   webconfig         إعدادات الموقع                              /config.js
   claimadmin        تفعيل لوحة الأدمن لإيميلك                  /api/claim-admin
   setupwebhook      ضبط رابط البوت في تليجرام بعد الرفع        /api/setup-webhook
-  reminders         كل 30 دقيقة: رسالة التذكير في القروبات
+  reminders         كل ساعة: رسالة التذكير في القروبات
   maintenance       كل ساعة: الاشتراكات المنتهية + الإحصائيات + الصيانة
   deletewarning     Cloud Tasks: حذف تنبيه «يجب الاشتراك» بعد 20 ثانية
 """
@@ -159,7 +159,7 @@ def setupwebhook(req: https_fn.Request) -> https_fn.Response:
 # المهام المجدولة (بتوقيت الرياض)
 # ---------------------------------------------------------------------------
 
-@scheduler_fn.on_schedule(schedule="every 30 minutes", timezone=scheduler_fn.Timezone("Asia/Riyadh"), secrets=[BOT_TOKEN], timeout_sec=300)
+@scheduler_fn.on_schedule(schedule="every 60 minutes", timezone=scheduler_fn.Timezone("Asia/Riyadh"), secrets=[BOT_TOKEN], timeout_sec=300)
 def reminders(event: scheduler_fn.ScheduledEvent) -> None:
     sent = run(app_logic.scheduled_reminders())
     logging.info("تم إرسال التذكير إلى %s قروب", sent)

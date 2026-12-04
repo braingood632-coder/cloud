@@ -630,7 +630,7 @@ function groups() {
           <td>${expiryText(g)}${g.active === false ? "" : `<button class="btn btn-outline btn-sm" style="margin-top:6px" data-dur="${esc(g.id)}">تعديل المدة</button>`}</td>
           <td>${plansText(g)}<button class="btn btn-outline btn-sm" style="margin-top:6px" data-prices="${esc(g.id)}">تعديل الباقات</button></td>
           <td>${num(g.memberCount || 0)}</td><td>${num(active)}</td><td>${num(g.blockedMessages || 0)}</td>
-          <td><label class="switch" title="رسالة التذكير كل 30 دقيقة"><input type="checkbox" data-remind="${esc(g.id)}" ${g.remindersEnabled !== false ? "checked" : ""}/><span></span></label></td>
+          <td><label class="switch" title="رسالة التذكير كل ساعة"><input type="checkbox" data-remind="${esc(g.id)}" ${g.remindersEnabled !== false ? "checked" : ""}/><span></span></label></td>
           <td>${fmtDate(g.linkedAt)}</td>
           <td><button class="btn btn-danger btn-sm" data-unlink="${esc(g.id)}">فك الربط</button></td></tr>`;
       }).join("") || '<tr><td colspan="12" class="empty">لا توجد قروبات</td></tr>'}</tbody>

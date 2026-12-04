@@ -2,7 +2,7 @@
 server.py — تشغيل البوت كسيرفر ويب عادي (Render أو أي استضافة) بدل Cloud Functions.
 
 نفس منطق main.py تماماً (app_logic)، مع:
-  - المهام المجدولة داخل السيرفر: التذكير كل 30 دقيقة، والصيانة كل ساعة.
+  - المهام المجدولة داخل السيرفر: التذكير والصيانة كل ساعة، وإلغاء الفواتير غير المدفوعة كل 30 دقيقة.
   - حذف تنبيه «يجب الاشتراك» بعد 20 ثانية بمؤقّت داخلي (بدل Cloud Tasks).
   - ضبط Webhook تليجرام تلقائياً عند التشغيل.
 
@@ -43,7 +43,7 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name
 logging.getLogger("httpx").setLevel(logging.WARNING)
 logger = logging.getLogger("server")
 
-REMINDER_PERIOD = 30 * 60  # ثانية
+TICK_PERIOD = 30 * 60  # ثانية (التذكير نفسه كل ساعة عند :00)
 
 _loop: asyncio.AbstractEventLoop | None = None
 _background: set[asyncio.Task] = set()
@@ -88,15 +88,17 @@ async def _run_job(name: str, coro) -> None:
 
 
 async def _scheduler() -> None:
-    """كل نصف ساعة (عند :00 و :30): التذكير. كل ساعة (عند :00): الصيانة."""
+    """كل ساعة (عند :00): التذكير + الصيانة. عند :30 فقط إلغاء الفواتير غير المدفوعة."""
     while True:
         now = time.time()
-        slot = (int(now // REMINDER_PERIOD) + 1) * REMINDER_PERIOD
+        slot = (int(now // TICK_PERIOD) + 1) * TICK_PERIOD
         await asyncio.sleep(slot - now)
         at = dt.datetime.fromtimestamp(slot, dt.timezone.utc)
-        await _run_job("التذكير", app_logic.scheduled_reminders())
         if at.minute == 0:
+            await _run_job("التذكير", app_logic.scheduled_reminders())
             await _run_job("الصيانة", app_logic.scheduled_maintenance(at))
+        else:
+            await _run_job("إلغاء الفواتير", app_logic.scheduled_cancel_unpaid())
 
 
 async def _link_expiry_loop() -> None:
