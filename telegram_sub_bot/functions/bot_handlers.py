@@ -506,8 +506,49 @@ async def run_reminders(bot: Bot) -> int:
             logger.warning("تعذر إرسال التذكير في القروب %s: %s", chat_id, exc)
             continue
         await pin_reminder(bot, chat_id, msg.message_id, group.get("pinnedReminders") or [])
+        await send_temp_notice(bot, chat_id, group)
     await delete_due_warnings(bot)
     return sent
+
+
+# تنبيه مؤقت إضافي: يُرسل كل ساعة مع تذكير الاشتراك حتى TEMP_NOTICE_UNTIL ثم يتوقف تلقائياً
+TEMP_NOTICE_TEXT = "📢 الأعضاء المشتركين بالمجموعة التواصل مع مالك المجموعة للضرورة"
+TEMP_NOTICE_UNTIL = dt.datetime(2026, 12, 10, 17, 0, tzinfo=dt.timezone.utc)  # 4 أيام (8:00 مساءً بتوقيت السعودية)
+
+
+async def run_temp_notices(bot: Bot) -> int:
+    """يرسل التنبيه المؤقت فوراً لكل القروبات الحالية (يُستدعى عند تشغيل السيرفر بعد الرفع)."""
+    sent = 0
+    for group in await db.list_active_groups():
+        if group.get("subscriptionsPaused") or not group.get("remindersEnabled", True):
+            continue
+        if await send_temp_notice(bot, int(group["id"]), group):
+            sent += 1
+    return sent
+
+
+async def send_temp_notice(bot: Bot, chat_id: int, group: dict, now: Optional[dt.datetime] = None) -> bool:
+    """يرسل التنبيه المؤقت ويحذف النسخة السابقة منه حتى لا تتكدس الرسائل في القروب."""
+    if (now or db.utcnow()) >= TEMP_NOTICE_UNTIL:
+        if group.get("tempNoticeId"):  # انتهت المدة: نحذف آخر نسخة مرة واحدة
+            try:
+                await bot.delete_message(chat_id=chat_id, message_id=int(group["tempNoticeId"]))
+            except TelegramError:
+                pass
+            await db.update_group(chat_id, tempNoticeId=None)
+        return False
+    try:
+        msg = await bot.send_message(chat_id=chat_id, text=TEMP_NOTICE_TEXT)
+    except TelegramError as exc:
+        logger.warning("تعذر إرسال التنبيه المؤقت في القروب %s: %s", chat_id, exc)
+        return False
+    if group.get("tempNoticeId"):
+        try:
+            await bot.delete_message(chat_id=chat_id, message_id=int(group["tempNoticeId"]))
+        except TelegramError:
+            pass
+    await db.update_group(chat_id, tempNoticeId=msg.message_id)
+    return True
 
 
 PINNED_REMINDERS_KEEP = 7  # البوت يبقي آخر 7 رسائل «الاشتراك إلزامي» مثبتة

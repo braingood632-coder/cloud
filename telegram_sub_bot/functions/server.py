@@ -120,6 +120,15 @@ async def _startup_webhook() -> None:
         logger.exception("تعذر ضبط Webhook تليجرام عند التشغيل (يُعاد كل ساعة، أو افتح /api/setup-webhook)")
 
 
+async def _startup_temp_notice() -> None:
+    """بعد الرفع: نرسل التنبيه المؤقت فوراً للقروبات الحالية (وبعدها كل ساعة مع التذكير)."""
+    try:
+        app = await app_logic.get_application()
+        logger.info("التنبيه المؤقت عند التشغيل: %s قروب", await bot_handlers.run_temp_notices(app.bot))
+    except Exception:
+        logger.exception("تعذر إرسال التنبيه المؤقت عند التشغيل")
+
+
 @contextlib.asynccontextmanager
 async def lifespan(_app):
     global _loop
@@ -127,6 +136,7 @@ async def lifespan(_app):
     bot_handlers.enqueue_delete_task = _enqueue_delete
     db.init_firebase()
     _spawn(_startup_webhook())
+    _spawn(_startup_temp_notice())
     scheduler = asyncio.ensure_future(_scheduler())
     link_expiry = asyncio.ensure_future(_link_expiry_loop())
     try:

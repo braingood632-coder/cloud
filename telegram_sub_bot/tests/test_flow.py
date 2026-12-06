@@ -559,7 +559,43 @@ async def test_full_flow(monkeypatch):
     # --- التذكير ---
     ctx = make_ctx()
     assert await bot_handlers.run_reminders(ctx.bot) == 1
-    assert "الاشتراك إلزامي للجميع" in ctx.bot.send_message.call_args.kwargs["text"]
+    texts = [c.kwargs["text"] for c in ctx.bot.send_message.call_args_list]
+    assert any("الاشتراك إلزامي للجميع" in t for t in texts)
+
+    # --- التنبيه المؤقت (4 أيام): يُرسل كل ساعة ويحذف نسخته السابقة، ثم يتوقف ---
+    gid = GROUP_ID
+    before = bot_handlers.TEMP_NOTICE_UNTIL - dt.timedelta(hours=1)
+    after = bot_handlers.TEMP_NOTICE_UNTIL + dt.timedelta(minutes=1)
+    db.db().collection("groups").document(str(gid)).update({"tempNoticeId": None})
+    ctx = make_ctx()
+    assert await bot_handlers.send_temp_notice(ctx.bot, gid, {}, now=before) is True
+    assert ctx.bot.send_message.call_args.kwargs["text"] == bot_handlers.TEMP_NOTICE_TEXT
+    ctx.bot.delete_message.assert_not_awaited()
+    g = db.db().collection("groups").document(str(gid)).get().to_dict()
+    assert g["tempNoticeId"] == 5
+    ctx = make_ctx()
+    assert await bot_handlers.send_temp_notice(ctx.bot, gid, g, now=before) is True
+    ctx.bot.delete_message.assert_awaited_once_with(chat_id=gid, message_id=5)   # يحذف السابق
+    g = db.db().collection("groups").document(str(gid)).get().to_dict()
+    ctx = make_ctx()
+    assert await bot_handlers.send_temp_notice(ctx.bot, gid, g, now=after) is False  # انتهت المدة
+    ctx.bot.send_message.assert_not_awaited()
+    ctx.bot.delete_message.assert_awaited_once_with(chat_id=gid, message_id=5)   # يحذف آخر نسخة
+    assert db.db().collection("groups").document(str(gid)).get().to_dict()["tempNoticeId"] is None
+    ctx = make_ctx()
+    assert await bot_handlers.send_temp_notice(ctx.bot, gid, {}, now=after) is False
+    ctx.bot.send_message.assert_not_awaited(); ctx.bot.delete_message.assert_not_awaited()
+    assert (bot_handlers.TEMP_NOTICE_UNTIL - dt.datetime(2026, 12, 6, 17, tzinfo=dt.timezone.utc)).days == 4
+    # الإرسال الفوري للقروبات الحالية بعد الرفع
+    monkeypatch.setattr(bot_handlers, "TEMP_NOTICE_UNTIL", db.utcnow() + dt.timedelta(days=1))
+    ctx = make_ctx()
+    assert await bot_handlers.run_temp_notices(ctx.bot) == 1
+    assert ctx.bot.send_message.call_args.kwargs["text"] == bot_handlers.TEMP_NOTICE_TEXT
+    db.db().collection("groups").document(str(gid)).update({"subscriptionsPaused": True})
+    ctx = make_ctx()
+    assert await bot_handlers.run_temp_notices(ctx.bot) == 0      # القروب الموقوف لا يوصله شيء
+    db.db().collection("groups").document(str(gid)).update({"subscriptionsPaused": False})
+    db.clear_caches()
 
     # --- الانتهاء ---
     for doc in db.db().collection("subscriptions").where("status", "==", "active").stream():
