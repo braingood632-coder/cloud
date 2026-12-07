@@ -132,6 +132,11 @@ async def _startup_temp_notice() -> None:
         logger.info("التنبيه المؤقت عند التشغيل: %s قروب", await bot_handlers.run_temp_notices(app.bot))
     except Exception:
         logger.exception("تعذر إرسال التنبيه المؤقت عند التشغيل")
+    try:
+        app = await app_logic.get_application()
+        logger.info("تنظيف التنبيهات القديمة: %s", await bot_handlers.run_warnings_cleanup(app.bot))
+    except Exception:
+        logger.exception("تعذر تنظيف التنبيهات القديمة")
 
 
 @contextlib.asynccontextmanager

@@ -30,7 +30,7 @@ from telegram import (
     WebAppInfo,
 )
 from telegram.constants import ChatMemberStatus, ChatType, ParseMode
-from telegram.error import TelegramError
+from telegram.error import BadRequest, RetryAfter, TelegramError
 from telegram.ext import (
     Application,
     CallbackQueryHandler,
@@ -698,6 +698,76 @@ async def migrate_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
     message = update.effective_message
     if message and message.migrate_to_chat_id:
         await db.migrate_group(message.chat_id, message.migrate_to_chat_id)
+
+
+# ---------------------------------------------------------------------------
+# تنظيف لمرة واحدة: حذف تنبيهات «الاشتراك إلزامي» القديمة اللي بقيت في القروب
+# ---------------------------------------------------------------------------
+
+CLEANUP_SPAN = 3000   # كم رسالة نرجع للخلف من آخر رسالة معروفة
+
+
+async def cleanup_old_warnings(bot: Bot, group: dict, span: int = CLEANUP_SPAN) -> int:
+    """
+    تليجرام ما يسمح للبوت يتصفح الرسائل القديمة، فنفحص أرقام الرسائل الأخيرة واحدة واحدة:
+    نحاول نعدّل زر الرسالة لنفس زر «اشترك». لو ردّ تليجرام «لم يتغير شيء» فهذي رسالة البوت
+    وفيها زر «اشترك» (تنبيه قديم) فنحذفها. رسائل الأعضاء والمشرفين ما يقدر البوت يعدّلها أصلاً
+    فما تنلمس. ونستثني آخر 7 تذكيرات مثبتة والتنبيه المؤقت الحالي.
+    """
+    chat_id = int(group["id"])
+    keep = {int(x) for x in (group.get("pinnedReminders") or [])}
+    if group.get("tempNoticeId"):
+        keep.add(int(group["tempNoticeId"]))
+    if not keep:
+        return 0
+    top = max(keep) + 300
+    keyboard = _subscribe_keyboard(bot.username, chat_id)
+    found: list[int] = []
+    mid = top
+    while mid > max(0, top - span):
+        if mid in keep:
+            mid -= 1
+            continue
+        try:
+            await bot.edit_message_reply_markup(chat_id=chat_id, message_id=mid, reply_markup=keyboard)
+            # تعدّلت = رسالة للبوت بدون نفس الزر (مثل تأكيد الربط): نرجّعها بدون زر كما كانت
+            try:
+                await bot.edit_message_reply_markup(chat_id=chat_id, message_id=mid, reply_markup=None)
+            except TelegramError:
+                pass
+        except RetryAfter as exc:
+            await asyncio.sleep(float(getattr(exc, "retry_after", 5)) + 1)
+            continue  # نعيد نفس الرسالة
+        except BadRequest as exc:
+            if "not modified" in str(exc).lower():
+                found.append(mid)
+        except TelegramError:
+            pass
+        mid -= 1
+    deleted = 0
+    for i in range(0, len(found), 100):
+        chunk = found[i:i + 100]
+        try:
+            await bot.delete_messages(chat_id=chat_id, message_ids=chunk)
+            deleted += len(chunk)
+        except TelegramError as exc:
+            logger.warning("تعذر حذف تنبيهات قديمة في %s: %s", chat_id, exc)
+    return deleted
+
+
+async def run_warnings_cleanup(bot: Bot) -> dict:
+    """يشتغل مرة واحدة لكل قروب (علامة warningsCleanupDone) عند تشغيل السيرفر."""
+    result = {}
+    for group in await db.list_active_groups():
+        if group.get("warningsCleanupDone"):
+            continue
+        try:
+            result[group["id"]] = await cleanup_old_warnings(bot, group)
+        except Exception:
+            logger.exception("فشل تنظيف التنبيهات القديمة في %s", group.get("id"))
+            continue
+        await db.update_group(int(group["id"]), warningsCleanupDone=True)
+    return result
 
 
 # ---------------------------------------------------------------------------
