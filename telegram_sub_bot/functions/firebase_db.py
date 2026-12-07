@@ -804,6 +804,10 @@ async def add_pending_delete(chat_id: int, message_id: int, delete_at: dt.dateti
     await _run(_sync)
 
 
+async def remove_pending_delete(chat_id: int, message_id: int) -> None:
+    await _run(lambda: db().collection("pendingDeletes").document(f"{chat_id}_{message_id}").delete())
+
+
 async def pop_due_deletes(chat_id: Optional[int] = None) -> list[dict]:
     """يرجع التنبيهات التي حان وقت حذفها ويزيلها من السجل."""
 

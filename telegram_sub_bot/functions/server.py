@@ -70,8 +70,13 @@ def _enqueue_delete(chat_id: int, message_id: int, delay: int) -> None:
     if _loop is None:
         raise RuntimeError("السيرفر لم يبدأ بعد")
 
+    async def _delete() -> None:
+        await app_logic.delete_message(chat_id, message_id)
+        with contextlib.suppress(Exception):  # انحذف: نشيله من سجل التنظيف الاحتياطي
+            await db.remove_pending_delete(chat_id, message_id)
+
     def _schedule() -> None:
-        _loop.call_later(delay, lambda: _spawn(app_logic.delete_message(chat_id, message_id)))
+        _loop.call_later(delay, lambda: _spawn(_delete()))
 
     _loop.call_soon_threadsafe(_schedule)
 

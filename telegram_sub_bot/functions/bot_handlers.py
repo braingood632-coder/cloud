@@ -374,15 +374,16 @@ enqueue_delete_task: Optional[Callable[[int, int, int], None]] = None
 
 
 async def schedule_warning_delete(chat_id: int, message_id: int) -> None:
-    if enqueue_delete_task is not None:
-        try:
-            await asyncio.to_thread(enqueue_delete_task, chat_id, message_id, WARNING_MESSAGE_AUTO_DELETE_SECONDS)
-            return
-        except Exception as exc:  # صلاحيات Cloud Tasks غير مضبوطة مثلاً
-            logger.warning("تعذر جدولة حذف التنبيه عبر Cloud Tasks (%s)، سيتم الحذف الاحتياطي", exc)
+    # نسجّل التنبيه في قاعدة البيانات دائماً (احتياط): لو ضاع المؤقّت (إعادة تشغيل السيرفر
+    # أو فشل طلب الحذف) تحذفه عملية التنظيف اللي تشتغل كل دقيقة، فما يبقى أي تنبيه في القروب.
     await db.add_pending_delete(
         chat_id, message_id, db.utcnow() + dt.timedelta(seconds=WARNING_MESSAGE_AUTO_DELETE_SECONDS)
     )
+    if enqueue_delete_task is not None:
+        try:
+            await asyncio.to_thread(enqueue_delete_task, chat_id, message_id, WARNING_MESSAGE_AUTO_DELETE_SECONDS)
+        except Exception as exc:  # صلاحيات Cloud Tasks غير مضبوطة مثلاً
+            logger.warning("تعذر جدولة حذف التنبيه (%s)، سيُحذف في التنظيف الدوري", exc)
 
 
 async def delete_due_warnings(bot: Bot, chat_id: Optional[int] = None) -> None:

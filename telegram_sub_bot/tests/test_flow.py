@@ -178,17 +178,20 @@ async def test_full_flow(monkeypatch):
     assert f"start=sub_{GROUP_ID}" in str(ctx.bot.send_message.call_args.kwargs["reply_markup"].to_dict())
     assert db.db().collection("groups").document(str(GROUP_ID)).get().to_dict()["blockedMessages"] == 1
     pending = db.db().collection("pendingDeletes").document(f"{GROUP_ID}_5").get().to_dict()
-    assert pending and (pending["deleteAt"] - db.utcnow()).total_seconds() > 10
+    assert pending and 0 < (pending["deleteAt"] - db.utcnow()).total_seconds() <= 5   # ينحذف بعد 5 ثواني
     # بعد مرور الوقت يُحذف التنبيه
     db.db().collection("pendingDeletes").document(f"{GROUP_ID}_5").update({"deleteAt": db.utcnow()})
     await bot_handlers.delete_due_warnings(ctx.bot)
     ctx.bot.delete_message.assert_awaited_once_with(chat_id=GROUP_ID, message_id=5)
 
-    # --- مع Cloud Tasks: تُرسل مهمة بدل التسجيل الاحتياطي ---
+    # --- مع المؤقّت: يُجدول الحذف بعد 5 ثواني + يبقى سجل احتياطي للتنظيف الدوري ---
     tasks = []
     monkeypatch.setattr(bot_handlers, "enqueue_delete_task", lambda c, m, d: tasks.append((c, m, d)))
     await bot_handlers.guard_group_messages(make_update(MEMBER_TG), make_ctx(members=admins))
-    assert tasks == [(GROUP_ID, 5, 20)]
+    assert tasks == [(GROUP_ID, 5, 5)]
+    assert db.db().collection("pendingDeletes").document(f"{GROUP_ID}_5").get().exists
+    await db.remove_pending_delete(GROUP_ID, 5)
+    assert not db.db().collection("pendingDeletes").document(f"{GROUP_ID}_5").get().exists
     monkeypatch.setattr(bot_handlers, "enqueue_delete_task", None)
 
     # --- المشرف لا تُحذف رسالته، والقروب غير المربوط لا يُلمس ---

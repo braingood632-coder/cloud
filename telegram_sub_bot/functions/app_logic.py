@@ -95,8 +95,8 @@ async def delete_message(chat_id: int, message_id: int) -> None:
     app = await get_application()
     try:
         await app.bot.delete_message(chat_id=chat_id, message_id=message_id)
-    except Exception:
-        pass  # حُذفت مسبقاً
+    except Exception as exc:  # غالباً حُذفت مسبقاً
+        logger.info("لم تُحذف الرسالة %s في %s: %s", message_id, chat_id, exc)
 
 
 # ---------------------------------------------------------------------------
@@ -449,6 +449,11 @@ async def subscription_dates_file(kind: str, group_raw: Optional[str]) -> list[d
 async def scheduled_link_expiry() -> int:
     """كل دقيقة: فك ربط القروبات التي انتهت مدة تفعيل البوت فيها."""
     app = await get_application()
+    # تنظيف احتياطي: أي تنبيه «الاشتراك إلزامي» فات وقت حذفه ولسه موجود
+    try:
+        await bot_handlers.delete_due_warnings(app.bot)
+    except Exception:
+        logger.exception("فشل التنظيف الدوري للتنبيهات")
     return await bot_handlers.run_link_expiry(app.bot)
 
 
