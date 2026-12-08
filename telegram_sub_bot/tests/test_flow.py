@@ -589,11 +589,32 @@ async def test_full_flow(monkeypatch):
     assert await bot_handlers.send_temp_notice(ctx.bot, gid, {}, now=after) is False
     ctx.bot.send_message.assert_not_awaited(); ctx.bot.delete_message.assert_not_awaited()
     assert (bot_handlers.TEMP_NOTICE_UNTIL - dt.datetime(2026, 12, 6, 17, tzinfo=dt.timezone.utc)).days == 4
+    # --- تعليمات القروب: كل ساعة، الفقرة 2 مميزة، وتحذف نسختها السابقة ---
+    ctx = make_ctx()
+    assert await bot_handlers.send_rules_notice(ctx.bot, gid, {}) is True
+    kw = ctx.bot.send_message.call_args.kwargs
+    assert kw["parse_mode"] == "HTML" and "تعليمات القروب" in kw["text"] and "<blockquote><b>🔷 2-" in kw["text"]
+    ctx.bot.delete_message.assert_not_awaited()
+    g = db.db().collection("groups").document(str(gid)).get().to_dict()
+    assert g["rulesNoticeId"] == 5
+    ctx = make_ctx()
+    await bot_handlers.send_rules_notice(ctx.bot, gid, g)
+    ctx.bot.delete_message.assert_awaited_once_with(chat_id=gid, message_id=5)
+    # كل 8 ساعات: من التذكير الساعي ما تنرسل قبل مرور 8 ساعات
+    g = db.db().collection("groups").document(str(gid)).get().to_dict()
+    sent_at = g["rulesNoticeAt"]
+    ctx = make_ctx()
+    assert await bot_handlers.send_rules_notice(ctx.bot, gid, g, only_if_due=True, now=sent_at + dt.timedelta(hours=7)) is False
+    ctx.bot.send_message.assert_not_awaited()
+    assert await bot_handlers.send_rules_notice(ctx.bot, gid, g, only_if_due=True, now=sent_at + dt.timedelta(hours=8)) is True
+    assert await bot_handlers.send_rules_notice(make_ctx().bot, gid, {}, only_if_due=True) is True  # أول مرة
+
     # الإرسال الفوري للقروبات الحالية بعد الرفع
     monkeypatch.setattr(bot_handlers, "TEMP_NOTICE_UNTIL", db.utcnow() + dt.timedelta(days=1))
     ctx = make_ctx()
     assert await bot_handlers.run_temp_notices(ctx.bot) == 1
-    assert ctx.bot.send_message.call_args.kwargs["text"] == bot_handlers.TEMP_NOTICE_TEXT
+    sent_texts = [c.kwargs["text"] for c in ctx.bot.send_message.call_args_list]
+    assert bot_handlers.TEMP_NOTICE_TEXT in sent_texts and bot_handlers.RULES_NOTICE_HTML in sent_texts
     db.db().collection("groups").document(str(gid)).update({"subscriptionsPaused": True})
     ctx = make_ctx()
     assert await bot_handlers.run_temp_notices(ctx.bot) == 0      # القروب الموقوف لا يوصله شيء

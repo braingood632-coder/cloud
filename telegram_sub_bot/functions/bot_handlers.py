@@ -508,6 +508,7 @@ async def run_reminders(bot: Bot) -> int:
             continue
         await pin_reminder(bot, chat_id, msg.message_id, group.get("pinnedReminders") or [])
         await send_temp_notice(bot, chat_id, group)
+        await send_rules_notice(bot, chat_id, group, only_if_due=True)
     await delete_due_warnings(bot)
     return sent
 
@@ -515,6 +516,51 @@ async def run_reminders(bot: Bot) -> int:
 # تنبيه مؤقت إضافي: يُرسل كل ساعة مع تذكير الاشتراك حتى TEMP_NOTICE_UNTIL ثم يتوقف تلقائياً
 TEMP_NOTICE_TEXT = "📢 الأعضاء المشتركين بالمجموعة التواصل مع مالك المجموعة للضرورة"
 TEMP_NOTICE_UNTIL = dt.datetime(2026, 12, 10, 17, 0, tzinfo=dt.timezone.utc)  # 4 أيام (8:00 مساءً بتوقيت السعودية)
+
+
+# تعليمات القروب: تُرسل كل 8 ساعات (مع تذكير الساعة) بدون مدة انتهاء، وتحذف نسختها السابقة.
+# تليجرام ما يدعم تلوين النص، فالفقرة 2 بخط عريض داخل إطار اقتباس مع علامات زرقاء 🔷.
+RULES_NOTICE_HTML = (
+    "مرحباً بكم اعضاء المجموعه الكرام\n\n"
+    "<b>تعليمات القروب</b>\n"
+    "1- مالك ومشرفي المجموعه غير مسؤولين عن اي عمليات ماليه تتم بين العارض والبائع والمشتري.\n"
+    "<blockquote><b>🔷 2- اذا تم بيع اي عقار عن طريق المجموعة\n"
+    "🔹 المجموعه احد السعاه في حال السعي كان به اكثر من شخص.\n"
+    "🔹 السعي كامل 2،5٪ اذا كانت المجموعه فقط هي الرابط بين المشتري والبائع\n"
+    "🔹 نص بالميه من قيمة السعي اذا كان الساعي شخص واحد بين البائع والمشتري .\n"
+    "🔷 سعي المجموعة في ذمة جميع اطراف عملية البيع ويجب الافصاح لنا عنه.</b></blockquote>\n"
+    "3- عدم الاعلان عن مجموعات اخرى عقاريه بالمجموعه وفي حال تم ذلك سيتم الغاء اشتراك العضو فوراً.\n"
+    "4- المجموعه مجالها عقاري او اي مجال له ارتباط بالعقار ونتمنى عدم الاعلان عن اي شيء اخر "
+    "وعدم التطرق للامور السياسيه او الشرعيه ومن يخالف ذلك سنظطر اسفين الى الغاء اشتراكه.\n\n"
+    "تقبلوا تحياتنا"
+)
+
+
+RULES_NOTICE_EVERY = dt.timedelta(hours=8)
+
+
+async def send_rules_notice(bot: Bot, chat_id: int, group: dict, only_if_due: bool = False,
+                            now: Optional[dt.datetime] = None) -> bool:
+    """
+    يرسل تعليمات القروب ويحذف النسخة السابقة منها حتى تبقى نسخة وحدة فقط.
+    only_if_due: من التذكير الساعي، نرسل فقط إذا مرّت 8 ساعات على آخر إرسال.
+    """
+    now = now or db.utcnow()
+    last = group.get("rulesNoticeAt")
+    if only_if_due and last and now - last < RULES_NOTICE_EVERY - dt.timedelta(minutes=10):
+        return False
+    try:
+        msg = await bot.send_message(chat_id=chat_id, text=RULES_NOTICE_HTML, parse_mode=ParseMode.HTML)
+    except TelegramError as exc:
+        logger.warning("تعذر إرسال تعليمات القروب في %s: %s", chat_id, exc)
+        return False
+    if group.get("rulesNoticeId"):
+        try:
+            await bot.delete_message(chat_id=chat_id, message_id=int(group["rulesNoticeId"]))
+        except TelegramError:
+            pass
+    await db.update_group(chat_id, rulesNoticeId=msg.message_id, rulesNoticeAt=now)
+    return True
 
 
 async def run_temp_notices(bot: Bot) -> int:
@@ -525,6 +571,7 @@ async def run_temp_notices(bot: Bot) -> int:
             continue
         if await send_temp_notice(bot, int(group["id"]), group):
             sent += 1
+        await send_rules_notice(bot, int(group["id"]), group)
     return sent
 
 
@@ -718,6 +765,8 @@ async def cleanup_old_warnings(bot: Bot, group: dict, span: int = CLEANUP_SPAN) 
     keep = {int(x) for x in (group.get("pinnedReminders") or [])}
     if group.get("tempNoticeId"):
         keep.add(int(group["tempNoticeId"]))
+    if group.get("rulesNoticeId"):
+        keep.add(int(group["rulesNoticeId"]))
     if not keep:
         return 0
     top = max(keep) + 300
