@@ -31,7 +31,7 @@ class Config:
     database_url: str = os.getenv("DATABASE_URL", "sqlite+aiosqlite:///data/bot.db")
     brand_name: str = os.getenv("BRAND_NAME", "عقارات السعودية 2030")
     listing_days: int = _int("LISTING_DAYS", 30)
-    require_ad_license: bool = _bool("REQUIRE_AD_LICENSE", False)
+    require_ad_license: bool = _bool("REQUIRE_AD_LICENSE", True)
     publish_interval: int = _int("PUBLISH_INTERVAL_SECONDS", 60)
     delete_expired_from_group: bool = _bool("DELETE_EXPIRED_FROM_GROUP", True)
 

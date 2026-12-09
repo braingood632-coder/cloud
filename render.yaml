@@ -28,7 +28,7 @@ services:
       - key: LISTING_DAYS
         value: "30"
       - key: REQUIRE_AD_LICENSE
-        value: "false"
+        value: "true"
       - key: PUBLISH_INTERVAL_SECONDS
         value: "60"
       - key: DELETE_EXPIRED_FROM_GROUP

@@ -71,7 +71,7 @@ python -m bot.main      # يستخدم SQLite في data/bot.db
 | `REVIEW_CHAT_ID` | فاضي | قروب المشرفين للمراجعة |
 | `DATABASE_URL` | SQLite | رابط قاعدة البيانات |
 | `LISTING_DAYS` | 30 | مدة الإعلان |
-| `REQUIRE_AD_LICENSE` | false | رقم ترخيص الإعلان إلزامي |
+| `REQUIRE_AD_LICENSE` | true | رقم ترخيص الإعلان إلزامي |
 | `PUBLISH_INTERVAL_SECONDS` | 60 | الفاصل بين منشورات القروب |
 | `DELETE_EXPIRED_FROM_GROUP` | true | حذف الإعلان من القروب عند انتهائه أو إغلاقه |
 | `MONETIZATION_ENABLED` | false | إظهار التمييز والتثبيت والرفع للمعلنين |
