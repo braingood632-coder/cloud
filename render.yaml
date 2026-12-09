@@ -1,0 +1,52 @@
+# Render Blueprint: يرفع البوت + قاعدة بيانات Postgres بضغطة وحدة
+# Render Dashboard → New → Blueprint → اختر المستودع
+services:
+  - type: worker
+    name: realestate-bot
+    runtime: python
+    plan: starter          # 7$ بالشهر، يشتغل 24 ساعة بدون نوم
+    region: frankfurt      # الأقرب للسعودية
+    buildCommand: pip install -r requirements.txt
+    startCommand: python -m bot.main
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.12.7
+      - key: DATABASE_URL
+        fromDatabase:
+          name: realestate-db
+          property: connectionString
+      - key: BOT_TOKEN
+        sync: false        # Render بيطلبه منك وقت الإنشاء
+      - key: ADMIN_IDS
+        sync: false
+      - key: GROUP_CHAT_ID
+        sync: false
+      - key: REVIEW_CHAT_ID
+        sync: false
+      - key: BRAND_NAME
+        value: عقارات السعودية 2030
+      - key: LISTING_DAYS
+        value: "30"
+      - key: REQUIRE_AD_LICENSE
+        value: "false"
+      - key: PUBLISH_INTERVAL_SECONDS
+        value: "60"
+      - key: DELETE_EXPIRED_FROM_GROUP
+        value: "true"
+      - key: MONETIZATION_ENABLED
+        value: "false"
+      - key: PRICE_FEATURED
+        value: "50"
+      - key: PRICE_PINNED
+        value: "100"
+      - key: PRICE_BUMP
+        value: "20"
+      - key: PAYMENT_INFO
+        value: تواصل مع الإدارة لإتمام الدفع
+
+databases:
+  - name: realestate-db
+    plan: basic-256mb      # حوالي 6$ بالشهر
+    region: frankfurt
+    databaseName: realestate
+    user: bot
