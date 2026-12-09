@@ -593,7 +593,7 @@ async def test_full_flow(monkeypatch):
     ctx = make_ctx()
     assert await bot_handlers.send_rules_notice(ctx.bot, gid, {}) is True
     kw = ctx.bot.send_message.call_args.kwargs
-    assert kw["parse_mode"] == "HTML" and "تعليمات القروب" in kw["text"] and "<code>• السعي كامل" in kw["text"] and "🔷" not in kw["text"] and "blockquote" not in kw["text"]
+    assert kw["parse_mode"] == "HTML" and "تعليمات القروب" in kw["text"] and "- السعي كامل" in kw["text"] and "<" not in kw["text"]
     ctx.bot.delete_message.assert_not_awaited()
     g = db.db().collection("groups").document(str(gid)).get().to_dict()
     assert g["rulesNoticeId"] == 5
