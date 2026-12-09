@@ -564,6 +564,17 @@ async def test_full_flow(monkeypatch):
     assert await bot_handlers.run_reminders(ctx.bot) == 1
     texts = [c.kwargs["text"] for c in ctx.bot.send_message.call_args_list]
     assert any("الاشتراك إلزامي للجميع" in t for t in texts)
+    # التذكير فيه باقات القروب: الاسم والسعر والمدة
+    rem = next(t for t in texts if "الاشتراك إلزامي للجميع" in t)
+    assert "باقات الاشتراك:" in rem and " ريال لمدة " in rem and " يوم" in rem
+    t_default = bot_handlers.build_reminder_text({})
+    assert "- الباقة الذهبية: 50 ريال لمدة 90 يوم" in t_default and "- باقة 6 أشهر: 80 ريال لمدة 180 يوم" in t_default
+    t_custom = bot_handlers.build_reminder_text({"plans": [
+        {"key": "p1", "name": "باقة شهر", "days": 30, "price": 25},
+        {"key": "p2", "name": "VIP", "days": 90, "price": 99.5}]})
+    assert t_custom.endswith("- باقة شهر: 25 ريال لمدة 30 يوم\n- VIP: 99.5 ريال لمدة 90 يوم")
+    assert "الذهبية" not in t_custom
+    assert "- الباقة الذهبية: 10 ريال لمدة 90 يوم" in bot_handlers.build_reminder_text({"prices": {"plan_3m": 10}})
 
     # --- التنبيه المؤقت (4 أيام): يُرسل كل ساعة ويحذف نسخته السابقة، ثم يتوقف ---
     gid = GROUP_ID

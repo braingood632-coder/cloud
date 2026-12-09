@@ -479,8 +479,13 @@ async def guard_group_messages(update: Update, context: ContextTypes.DEFAULT_TYP
 # 5) تذكير دوري داخل كل قروب مربوط
 # ---------------------------------------------------------------------------
 
-def build_reminder_text(group_title: str) -> str:
-    return "⚠️ الاشتراك إلزامي للجميع لمنع الأرقام الوهمية والمحتالين ⚠️"
+def build_reminder_text(group: Optional[dict] = None) -> str:
+    """تذكير الاشتراك + باقات هذا القروب (الاسم والسعر والمدة) كما حددها الأدمن له."""
+    lines = ["⚠️ الاشتراك إلزامي للجميع لمنع الأرقام الوهمية والمحتالين ⚠️", "", "باقات الاشتراك:"]
+    for plan in db.group_plans(group).values():
+        price = f"{plan['price']:.2f}".rstrip("0").rstrip(".")
+        lines.append(f"- {plan['name']}: {price} ريال لمدة {plan['days']} يوم")
+    return "\n".join(lines)
 
 
 async def run_reminders(bot: Bot) -> int:
@@ -499,7 +504,7 @@ async def run_reminders(bot: Bot) -> int:
         try:
             msg = await bot.send_message(
                 chat_id=chat_id,
-                text=build_reminder_text(group.get("title", "")),
+                text=build_reminder_text(group),
                 reply_markup=_subscribe_keyboard(bot.username, chat_id),
             )
             sent += 1
