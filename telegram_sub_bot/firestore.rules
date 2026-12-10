@@ -123,5 +123,28 @@ service cloud.firestore {
       allow delete: if isAdmin();
       allow update: if false;
     }
+
+    // التنبيهات الدورية في القروبات: الأدمن يضيف ويعدّل ويحذف (الحذف عبر deleted=true
+    // حتى يحذف البوت آخر نسخها من القروبات). sent يكتبه السيرفر فقط.
+    function validNotice(d) {
+      return d.text is string && d.text.size() >= 1 && d.text.size() <= 3500
+        && d.everyHours is int && d.everyHours >= 1 && d.everyHours <= 48
+        && (d.groups == 'all' || (d.groups is list && d.groups.size() <= 300))
+        && d.pin is bool && d.enabled is bool
+        && (!('deleted' in d) || d.deleted is bool)
+        && d.updatedAt == request.time;
+    }
+
+    match /notices/{noticeId} {
+      allow read: if isAdmin();
+      allow create: if isAdmin() && validNotice(request.resource.data)
+        && request.resource.data.keys().hasOnly(['kind', 'text', 'everyHours', 'groups', 'pin', 'enabled', 'order', 'createdAt', 'updatedAt'])
+        && request.resource.data.kind == 'custom'
+        && request.resource.data.createdAt == request.time;
+      allow update: if isAdmin() && validNotice(request.resource.data)
+        && request.resource.data.diff(resource.data).affectedKeys()
+             .hasOnly(['text', 'everyHours', 'groups', 'pin', 'enabled', 'deleted', 'updatedAt']);
+      allow delete: if false;
+    }
   }
 }

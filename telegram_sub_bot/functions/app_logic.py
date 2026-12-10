@@ -448,6 +448,12 @@ async def subscription_dates_file(kind: str, group_raw: Optional[str]) -> list[d
     return [{label: _day_label(d)} for d in sorted(p[index] for p in pairs)]
 
 
+async def scheduled_notices() -> int:
+    """كل دقيقة: التنبيهات الدورية من صفحة «التنبيهات»."""
+    app = await get_application()
+    return await bot_handlers.run_notices(app.bot)
+
+
 async def scheduled_link_expiry() -> int:
     """كل دقيقة: فك ربط القروبات التي انتهت مدة تفعيل البوت فيها."""
     app = await get_application()

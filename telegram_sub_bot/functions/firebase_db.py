@@ -340,6 +340,54 @@ async def list_active_groups() -> list[dict]:
     return await _run(_sync)
 
 
+# ---------------------------------------------------------------------------
+# التنبيهات الدورية (تُدار من صفحة «التنبيهات» في لوحة الأدمن)
+# notices/{id}: text, everyHours, groups ("all" أو قائمة معرفات), pin, enabled, deleted, kind, until,
+#               updatedAt, sent: {groupId: {msg, at, v}}  (sent يكتبه السيرفر فقط)
+# ---------------------------------------------------------------------------
+
+async def list_notices() -> list[dict]:
+    def _sync():
+        return [d.to_dict() | {"id": d.id} for d in db().collection("notices").stream()]
+
+    return await _run(_sync)
+
+
+async def set_notice_sent(notice_id: str, changes: dict) -> None:
+    """changes: {groupId: حالة أو None للحذف} — نعدّل sent فقط حتى ما نلمس تعديلات الأدمن."""
+    def _sync():
+        sent = {gid: (firestore.DELETE_FIELD if v is None else v) for gid, v in changes.items()}
+        db().collection("notices").document(notice_id).set({"sent": sent}, merge=True)
+
+    await _run(_sync)
+
+
+async def delete_notice(notice_id: str) -> None:
+    await _run(lambda: db().collection("notices").document(notice_id).delete())
+
+
+async def seed_notices_once(notices: list[dict]) -> bool:
+    """يضيف التنبيهات القديمة للصفحة مرة وحدة بس (لو الأدمن حذفها بعدين ما ترجع)."""
+    def _sync():
+        client = db()
+        marker = client.collection("meta").document("notices")
+        if marker.get().exists:
+            return False
+        batch = client.batch()
+        for n in notices:
+            nid = n.pop("id")
+            batch.set(client.collection("notices").document(nid), n)
+        batch.set(marker, {"seededAt": utcnow()})
+        batch.commit()
+        return True
+
+    return await _run(_sync)
+
+
+async def get_group_fresh(chat_id: int) -> Optional[dict]:
+    return await _run(_get_group_sync, chat_id)
+
+
 async def migrate_group(old_chat_id: int, new_chat_id: int) -> None:
     """عند تحويل القروب العادي إلى Supergroup يتغير الـ ID: ننقل البيانات."""
 

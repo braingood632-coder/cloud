@@ -468,12 +468,7 @@ async def test_full_flow(monkeypatch):
     assert upd.effective_message.reply_text.call_args.args[0] == bot_handlers.SUBSCRIPTIONS_PAUSED_TEXT
     q = await choose("p1")
     assert q.edit_message_text.call_args.args[0] == bot_handlers.SUBSCRIPTIONS_PAUSED_TEXT
-    db.db().collection("groups").document(str(GROUP_ID)).update({"pinnedReminders": [11, 12]})
     db.clear_caches()
-    rctx = make_ctx()
-    assert await bot_handlers.run_reminders(rctx.bot) == 0   # لا تذكير أثناء الإيقاف
-    assert [c.kwargs["message_id"] for c in rctx.bot.unpin_chat_message.call_args_list] == [11, 12]  # إلغاء التثبيت
-    assert db.db().collection("groups").document(str(GROUP_ID)).get().to_dict()["pinnedReminders"] == []
     # البوت موقوف كاملاً: غير المشترك يكتب بدون حذف
     db.clear_caches()
     upd = make_update(999001)
@@ -559,77 +554,100 @@ async def test_full_flow(monkeypatch):
     js = await app_logic.config_js({"firestore": "", "auth": ""})
     assert "window.CLOUD_CONFIG" in js and "CloudTestBot" in js and "plan_3m" in js
 
-    # --- التذكير ---
-    ctx = make_ctx()
-    assert await bot_handlers.run_reminders(ctx.bot) == 1
-    texts = [c.kwargs["text"] for c in ctx.bot.send_message.call_args_list]
-    assert any("الاشتراك إلزامي للجميع" in t for t in texts)
-    # التذكير فيه باقات القروب: الاسم والسعر والمدة
-    rem = next(t for t in texts if "الاشتراك إلزامي للجميع" in t)
-    assert "باقات الاشتراك:" in rem and " ريال لمدة " in rem and " يوم" in rem
+    # --- نص تذكير الاشتراك: فيه باقات القروب ---
     t_default = bot_handlers.build_reminder_text({})
+    assert t_default.startswith("⚠️ الاشتراك إلزامي للجميع")
     assert "- الباقة الذهبية: 50 ريال لمدة 90 يوم" in t_default and "- باقة 6 أشهر: 80 ريال لمدة 180 يوم" in t_default
     t_custom = bot_handlers.build_reminder_text({"plans": [
         {"key": "p1", "name": "باقة شهر", "days": 30, "price": 25},
-        {"key": "p2", "name": "VIP", "days": 90, "price": 99.5}]})
+        {"key": "p2", "name": "VIP", "days": 90, "price": 99.5}]}, header="نص معدّل")
+    assert t_custom.startswith("نص معدّل\n\nباقات الاشتراك:")
     assert t_custom.endswith("- باقة شهر: 25 ريال لمدة 30 يوم\n- VIP: 99.5 ريال لمدة 90 يوم")
-    assert "الذهبية" not in t_custom
     assert "- الباقة الذهبية: 10 ريال لمدة 90 يوم" in bot_handlers.build_reminder_text({"prices": {"plan_3m": 10}})
-
-    # --- التنبيه المؤقت (4 أيام): يُرسل كل ساعة ويحذف نسخته السابقة، ثم يتوقف ---
-    gid = GROUP_ID
-    before = bot_handlers.TEMP_NOTICE_UNTIL - dt.timedelta(hours=1)
-    after = bot_handlers.TEMP_NOTICE_UNTIL + dt.timedelta(minutes=1)
-    db.db().collection("groups").document(str(gid)).update({"tempNoticeId": None})
     ctx = make_ctx()
-    assert await bot_handlers.send_temp_notice(ctx.bot, gid, {}, now=before) is True
-    assert ctx.bot.send_message.call_args.kwargs["text"] == bot_handlers.TEMP_NOTICE_TEXT
-    ctx.bot.delete_message.assert_not_awaited()
-    g = db.db().collection("groups").document(str(gid)).get().to_dict()
-    assert g["tempNoticeId"] == 5
-    ctx = make_ctx()
-    assert await bot_handlers.send_temp_notice(ctx.bot, gid, g, now=before) is True
-    ctx.bot.delete_message.assert_awaited_once_with(chat_id=gid, message_id=5)   # يحذف السابق
-    g = db.db().collection("groups").document(str(gid)).get().to_dict()
-    ctx = make_ctx()
-    assert await bot_handlers.send_temp_notice(ctx.bot, gid, g, now=after) is False  # انتهت المدة
+    assert await bot_handlers.run_reminders(ctx.bot) == 0  # التذكير صار من صفحة التنبيهات
     ctx.bot.send_message.assert_not_awaited()
-    ctx.bot.delete_message.assert_awaited_once_with(chat_id=gid, message_id=5)   # يحذف آخر نسخة
-    assert db.db().collection("groups").document(str(gid)).get().to_dict()["tempNoticeId"] is None
-    ctx = make_ctx()
-    assert await bot_handlers.send_temp_notice(ctx.bot, gid, {}, now=after) is False
-    ctx.bot.send_message.assert_not_awaited(); ctx.bot.delete_message.assert_not_awaited()
-    assert (bot_handlers.TEMP_NOTICE_UNTIL - dt.datetime(2026, 12, 6, 17, tzinfo=dt.timezone.utc)).days == 4
-    # --- تعليمات القروب: كل ساعة، الفقرة 2 مميزة، وتحذف نسختها السابقة ---
-    ctx = make_ctx()
-    assert await bot_handlers.send_rules_notice(ctx.bot, gid, {}) is True
-    kw = ctx.bot.send_message.call_args.kwargs
-    assert kw["parse_mode"] == "HTML" and "تعليمات القروب" in kw["text"] and "- السعي كامل" in kw["text"] and "<" not in kw["text"]
-    ctx.bot.delete_message.assert_not_awaited()
-    g = db.db().collection("groups").document(str(gid)).get().to_dict()
-    assert g["rulesNoticeId"] == 5
-    ctx = make_ctx()
-    await bot_handlers.send_rules_notice(ctx.bot, gid, g)
-    ctx.bot.delete_message.assert_awaited_once_with(chat_id=gid, message_id=5)
-    # كل 8 ساعات: من التذكير الساعي ما تنرسل قبل مرور 8 ساعات
-    g = db.db().collection("groups").document(str(gid)).get().to_dict()
-    sent_at = g["rulesNoticeAt"]
-    ctx = make_ctx()
-    assert await bot_handlers.send_rules_notice(ctx.bot, gid, g, only_if_due=True, now=sent_at + dt.timedelta(hours=7)) is False
-    ctx.bot.send_message.assert_not_awaited()
-    assert await bot_handlers.send_rules_notice(ctx.bot, gid, g, only_if_due=True, now=sent_at + dt.timedelta(hours=8)) is True
-    assert await bot_handlers.send_rules_notice(make_ctx().bot, gid, {}, only_if_due=True) is True  # أول مرة
 
-    # الإرسال الفوري للقروبات الحالية بعد الرفع
-    monkeypatch.setattr(bot_handlers, "TEMP_NOTICE_UNTIL", db.utcnow() + dt.timedelta(days=1))
-    ctx = make_ctx()
-    assert await bot_handlers.run_temp_notices(ctx.bot) == 1
-    sent_texts = [c.kwargs["text"] for c in ctx.bot.send_message.call_args_list]
-    assert bot_handlers.TEMP_NOTICE_TEXT in sent_texts and bot_handlers.RULES_NOTICE_HTML in sent_texts
-    db.db().collection("groups").document(str(gid)).update({"subscriptionsPaused": True})
-    ctx = make_ctx()
-    assert await bot_handlers.run_temp_notices(ctx.bot) == 0      # القروب الموقوف لا يوصله شيء
-    db.db().collection("groups").document(str(gid)).update({"subscriptionsPaused": False})
+    # --- صفحة التنبيهات: نقل القديم، التكرار، التعديل الفوري، الإضافة، الإيقاف، الحذف ---
+    gid, sg = GROUP_ID, str(GROUP_ID)
+    g_ref = db.db().collection("groups").document(sg)
+    n_col = db.db().collection("notices")
+    for d in n_col.stream():
+        d.reference.delete()
+    db.db().collection("meta").document("notices").delete()
+    T = bot_handlers.TEMP_NOTICE_UNTIL - dt.timedelta(hours=2)
+    g_ref.update({"pinnedReminders": [40, 41], "rulesNoticeId": 50, "rulesNoticeAt": T - dt.timedelta(hours=1), "tempNoticeId": 60})
+
+    async def tick(now):
+        bot_handlers._notice_groups_cache["at"] = 0
+        db.clear_caches()
+        c = make_ctx()
+        count = await bot_handlers.run_notices(c.bot, now=now)
+        return c, count
+
+    assert await bot_handlers.seed_notices(now=T) is True
+    assert await bot_handlers.seed_notices(now=T) is False  # مرة وحدة بس
+    notices = {n["id"]: n for n in await db.list_notices()}
+    assert set(notices) == {"subscribe", "rules", "temp"}
+    assert notices["rules"]["everyHours"] == 8 and notices["rules"]["sent"][sg]["msg"] == 50
+    assert notices["rules"]["text"] == bot_handlers.RULES_NOTICE_TEXT
+    assert notices["subscribe"]["pin"] is True and notices["subscribe"]["sent"][sg]["msg"] == 41
+    assert notices["temp"]["sent"][sg]["msg"] == 60
+
+    c, count = await tick(T + dt.timedelta(minutes=10))  # بعد النقل ما يتكرر شيء قبل وقته
+    assert count == 0
+    c.bot.send_message.assert_not_awaited()
+
+    c, count = await tick(T + dt.timedelta(minutes=59))  # الاشتراك والمؤقت كل ساعة، التعليمات لا
+    texts = [x.kwargs["text"] for x in c.bot.send_message.call_args_list]
+    assert count == 2 and len(texts) == 2
+    assert texts[0].startswith(bot_handlers.SUBSCRIBE_NOTICE_TEXT) and "باقات الاشتراك:" in texts[0]
+    assert "reply_markup" in c.bot.send_message.call_args_list[0].kwargs
+    assert texts[1] == bot_handlers.TEMP_NOTICE_TEXT
+    c.bot.pin_chat_message.assert_awaited_once()  # تنبيه الاشتراك يتثبّت
+    c.bot.delete_message.assert_awaited_once_with(chat_id=gid, message_id=60)  # نسخة المؤقت السابقة
+    assert g_ref.get().to_dict()["pinnedReminders"] == [40, 41, 5]  # الاشتراك يبقي آخر 7 مثبتة
+
+    c, count = await tick(bot_handlers.TEMP_NOTICE_UNTIL + dt.timedelta(minutes=1))  # انتهى المؤقت
+    assert {x.kwargs["message_id"] for x in c.bot.delete_message.call_args_list} == {5}
+    assert sg not in (n_col.document("temp").get().to_dict().get("sent") or {})
+
+    # تعديل نص التعليمات من الصفحة: ينرسل فوراً ويحذف السابق
+    later = bot_handlers.TEMP_NOTICE_UNTIL + dt.timedelta(minutes=5)
+    n_col.document("rules").update({"text": "تعليمات جديدة", "updatedAt": later})
+    c, count = await tick(later + dt.timedelta(minutes=1))
+    assert [x.kwargs["text"] for x in c.bot.send_message.call_args_list] == ["تعليمات جديدة"]
+    c.bot.delete_message.assert_awaited_once_with(chat_id=gid, message_id=50)
+
+    # تنبيه جديد لقروب محدد كل ساعتين ومثبّت: ينرسل على طول
+    n_col.document("n1").set({"kind": "custom", "text": "تنبيه جديد", "everyHours": 2, "groups": [sg], "pin": True,
+                              "enabled": True, "order": 10, "createdAt": later, "updatedAt": later})
+    c, count = await tick(later + dt.timedelta(minutes=2))
+    assert [x.kwargs["text"] for x in c.bot.send_message.call_args_list] == ["تنبيه جديد"]
+    c.bot.pin_chat_message.assert_awaited_once_with(chat_id=gid, message_id=5, disable_notification=True)
+    c, count = await tick(later + dt.timedelta(hours=1, minutes=2))   # قبل الساعتين ما يتكرر
+    assert "تنبيه جديد" not in [x.kwargs["text"] for x in c.bot.send_message.call_args_list]
+    c, count = await tick(later + dt.timedelta(hours=2, minutes=2))
+    assert "تنبيه جديد" in [x.kwargs["text"] for x in c.bot.send_message.call_args_list]
+
+    # إيقاف التنبيه: تنحذف نسخته من القروب وما يتكرر
+    n_col.document("n1").update({"enabled": False, "updatedAt": later})
+    c, _ = await tick(later + dt.timedelta(hours=2, minutes=3))
+    c.bot.delete_message.assert_awaited_once_with(chat_id=gid, message_id=5)
+    c.bot.send_message.assert_not_awaited()
+    # الحذف: البوت يحذف المستند بعد ما ينظف
+    n_col.document("n1").update({"deleted": True})
+    await tick(later + dt.timedelta(hours=2, minutes=4))
+    assert not n_col.document("n1").get().exists
+
+    # القروب الموقوف: تنحذف التنبيهات منه ويلغى تثبيت تذكيرات الاشتراك
+    g_ref.update({"subscriptionsPaused": True})
+    c, count = await tick(later + dt.timedelta(hours=3))
+    assert count == 0
+    c.bot.send_message.assert_not_awaited()
+    assert g_ref.get().to_dict()["pinnedReminders"] == []
+    assert {n["id"]: n.get("sent") or {} for n in await db.list_notices()} == {"subscribe": {}, "rules": {}, "temp": {}}
+    g_ref.update({"subscriptionsPaused": False})
     db.clear_caches()
 
     # --- الانتهاء ---
@@ -788,3 +806,48 @@ async def test_ad_plans():
     upd, ctx = await post()  # بعدها يرجع غير مشترك: تنحذف رسالته
     upd.effective_message.delete.assert_awaited()
     assert "الاشتراك إلزامي" in ctx.bot.send_message.call_args.kwargs["text"]
+
+
+def _client_write(token, doc_path, fields, mask=None, create=False):
+    """كتابة من المتصفح عبر قواعد الحماية (Firestore REST على المحاكي) مع updatedAt = وقت الطلب."""
+    fs = os.environ["FIRESTORE_EMULATOR_HOST"]
+    name = f"projects/demo-cloud/databases/(default)/documents/{doc_path}"
+    transforms = [{"fieldPath": "updatedAt", "setToServerValue": "REQUEST_TIME"}]
+    if create:
+        transforms.append({"fieldPath": "createdAt", "setToServerValue": "REQUEST_TIME"})
+    write = {"update": {"name": name, "fields": fields}, "updateTransforms": transforms}
+    if mask is not None:
+        write["updateMask"] = {"fieldPaths": mask}
+        write["currentDocument"] = {"exists": True}
+    else:
+        write["currentDocument"] = {"exists": False}
+    r = httpx.post(f"http://{fs}/v1/projects/demo-cloud/databases/(default)/documents:commit",
+                   headers={"Authorization": f"Bearer {token}"}, json={"writes": [write]})
+    return r.status_code
+
+
+async def test_notice_rules():
+    """قواعد الحماية: الأدمن بس يضيف/يعدّل التنبيهات، وبقيم منطقية."""
+    admin_uid = create_owner("notices-admin@example.com", "Admin", verified=True)
+    db.db().collection("owners").document(admin_uid).update({"role": "admin"})
+    admin = _emulator_sign_in("notices-admin@example.com", "secret123")
+    create_owner("notices-owner@example.com", "Owner")
+    owner = _emulator_sign_in("notices-owner@example.com", "secret123")
+    S = lambda v: {"stringValue": v}  # noqa: E731
+    I = lambda v: {"integerValue": str(v)}  # noqa: E731
+    B = lambda v: {"booleanValue": v}  # noqa: E731
+    new = {"kind": S("custom"), "text": S("تنبيه"), "everyHours": I(3), "groups": S("all"), "pin": B(True),
+           "enabled": B(True), "order": I(11)}
+    assert _client_write(owner, "notices/x1", new, create=True) == 403   # صاحب قروب عادي ممنوع
+    assert _client_write(admin, "notices/x1", {**new, "everyHours": I(49)}, create=True) == 403  # أكثر من يومين
+    assert _client_write(admin, "notices/x1", {**new, "kind": S("subscribe")}, create=True) == 403
+    assert _client_write(admin, "notices/x1", new, create=True) == 200
+    groups = {"arrayValue": {"values": [S("-100777")]}}
+    assert _client_write(admin, "notices/x1", {"text": S("معدّل"), "everyHours": I(48), "groups": groups, "pin": B(False)},
+                         mask=["text", "everyHours", "groups", "pin"]) == 200
+    assert _client_write(admin, "notices/x1", {"enabled": B(False)}, mask=["enabled"]) == 200
+    assert _client_write(admin, "notices/x1", {"sent": {"mapValue": {"fields": {}}}}, mask=["sent"]) == 403  # للسيرفر بس
+    assert _client_write(owner, "notices/x1", {"deleted": B(True)}, mask=["deleted"]) == 403
+    assert _client_write(admin, "notices/x1", {"deleted": B(True)}, mask=["deleted"]) == 200
+    d = db.db().collection("notices").document("x1").get().to_dict()
+    assert d["text"] == "معدّل" and d["everyHours"] == 48 and d["groups"] == ["-100777"] and d["deleted"] is True

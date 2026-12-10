@@ -532,9 +532,12 @@ async def guard_group_messages(update: Update, context: ContextTypes.DEFAULT_TYP
 # 5) تذكير دوري داخل كل قروب مربوط
 # ---------------------------------------------------------------------------
 
-def build_reminder_text(group: Optional[dict] = None) -> str:
+SUBSCRIBE_NOTICE_TEXT = "⚠️ الاشتراك إلزامي للجميع لمنع الأرقام الوهمية والمحتالين ⚠️"
+
+
+def build_reminder_text(group: Optional[dict] = None, header: Optional[str] = None) -> str:
     """تذكير الاشتراك + باقات هذا القروب (الاسم والسعر والمدة) كما حددها الأدمن له."""
-    lines = ["⚠️ الاشتراك إلزامي للجميع لمنع الأرقام الوهمية والمحتالين ⚠️", "", "باقات الاشتراك:"]
+    lines = [(header or SUBSCRIBE_NOTICE_TEXT).strip(), "", "باقات الاشتراك:"]
     for plan in db.group_plans(group).values():
         price = f"{plan['price']:.2f}".rstrip("0").rstrip(".")
         if plan.get("ads"):
@@ -545,43 +548,20 @@ def build_reminder_text(group: Optional[dict] = None) -> str:
 
 
 async def run_reminders(bot: Bot) -> int:
-    """تُستدعى من الدالة المجدولة كل ساعة. ترجع عدد القروبات التي وصلها التذكير."""
-    sent = 0
-    for group in await db.list_active_groups():
-        if group.get("subscriptionsPaused"):
-            # البوت موقوف في هذا القروب: نلغي تثبيت رسائل التذكير مرة واحدة
-            if group.get("pinnedReminders"):
-                await unpin_reminders(bot, int(group["id"]), group.get("pinnedReminders"))
-                await db.update_group(int(group["id"]), pinnedReminders=[])
-            continue
-        if not group.get("remindersEnabled", True):
-            continue
-        chat_id = int(group["id"])
-        try:
-            msg = await bot.send_message(
-                chat_id=chat_id,
-                text=build_reminder_text(group),
-                reply_markup=_subscribe_keyboard(bot.username, chat_id),
-            )
-            sent += 1
-        except TelegramError as exc:
-            logger.warning("تعذر إرسال التذكير في القروب %s: %s", chat_id, exc)
-            continue
-        await pin_reminder(bot, chat_id, msg.message_id, group.get("pinnedReminders") or [])
-        await send_temp_notice(bot, chat_id, group)
-        await send_rules_notice(bot, chat_id, group, only_if_due=True)
+    """
+    كل ساعة: صيانة التنبيهات فقط. التنبيهات نفسها (الاشتراك، التعليمات، وأي تنبيه جديد)
+    تُرسل من run_notices كل دقيقة حسب مدة كل تنبيه في صفحة «التنبيهات».
+    """
     await delete_due_warnings(bot)
-    return sent
+    return 0
 
 
-# تنبيه مؤقت إضافي: يُرسل كل ساعة مع تذكير الاشتراك حتى TEMP_NOTICE_UNTIL ثم يتوقف تلقائياً
+# تنبيه مؤقت قديم (4 أيام) — يُضاف لصفحة التنبيهات بتاريخ انتهائه لو لسه ما انتهى
 TEMP_NOTICE_TEXT = "📢 الأعضاء المشتركين بالمجموعة التواصل مع مالك المجموعة للضرورة"
 TEMP_NOTICE_UNTIL = dt.datetime(2026, 12, 10, 17, 0, tzinfo=dt.timezone.utc)  # 4 أيام (8:00 مساءً بتوقيت السعودية)
 
-
-# تعليمات القروب: تُرسل كل 8 ساعات (مع تذكير الساعة) بدون مدة انتهاء، وتحذف نسختها السابقة.
-# رسالة عادية مرتبة: بدون ألوان ولا إيموجي ولا تنسيق.
-RULES_NOTICE_HTML = (
+# تعليمات القروب: رسالة عادية مرتبة بدون إيموجي (تتعدل من صفحة التنبيهات)
+RULES_NOTICE_TEXT = (
     "مرحباً بكم اعضاء المجموعه الكرام\n\n"
     "تعليمات القروب:\n\n"
     "1- مالك ومشرفي المجموعه غير مسؤولين عن اي عمليات ماليه تتم بين العارض والبائع والمشتري.\n\n"
@@ -596,68 +576,153 @@ RULES_NOTICE_HTML = (
     "تقبلوا تحياتنا"
 )
 
+# ---------------------------------------------------------------------------
+# التنبيهات الدورية: كل تنبيه له نص ومدة تكرار (1-48 ساعة) وقروباته وتثبيت.
+# الجديد أو المعدَّل ينرسل فوراً، والنسخة السابقة تنحذف (تنبيه الاشتراك يبقي آخر 7 مثبتة).
+# ---------------------------------------------------------------------------
+NOTICE_MAX_HOURS = 48
+NOTICE_SLACK = dt.timedelta(minutes=2)
+_notice_groups_cache: dict = {"at": 0.0, "groups": []}
+NOTICE_GROUPS_TTL = 300  # ثانية
 
-RULES_NOTICE_EVERY = dt.timedelta(hours=8)
+
+def _top_of_hour(now: dt.datetime) -> dt.datetime:
+    return now.replace(minute=0, second=0, microsecond=0)
 
 
-async def send_rules_notice(bot: Bot, chat_id: int, group: dict, only_if_due: bool = False,
-                            now: Optional[dt.datetime] = None) -> bool:
-    """
-    يرسل تعليمات القروب ويحذف النسخة السابقة منها حتى تبقى نسخة وحدة فقط.
-    only_if_due: من التذكير الساعي، نرسل فقط إذا مرّت 8 ساعات على آخر إرسال.
-    """
+async def seed_notices(now: Optional[dt.datetime] = None) -> bool:
+    """أول تشغيل: ننقل التنبيهات القديمة للصفحة مع آخر نسخها في القروبات (عشان ما تتكرر)."""
     now = now or db.utcnow()
-    last = group.get("rulesNoticeAt")
-    if only_if_due and last and now - last < RULES_NOTICE_EVERY - dt.timedelta(minutes=10):
-        return False
-    try:
-        msg = await bot.send_message(chat_id=chat_id, text=RULES_NOTICE_HTML, parse_mode=ParseMode.HTML)
-    except TelegramError as exc:
-        logger.warning("تعذر إرسال تعليمات القروب في %s: %s", chat_id, exc)
-        return False
-    if group.get("rulesNoticeId"):
+    hour = _top_of_hour(now)
+    groups = await db.list_active_groups()
+
+    def state(gid_msgs: dict) -> dict:
+        return {gid: {"msg": msg, "at": hour, "v": _version_of(now)} for gid, msg in gid_msgs.items() if msg}
+
+    subscribe = {gid: (g.get("pinnedReminders") or [None])[-1] for gid, g in ((str(g["id"]), g) for g in groups)}
+    rules = {str(g["id"]): g.get("rulesNoticeId") for g in groups}
+    temp = {str(g["id"]): g.get("tempNoticeId") for g in groups}
+    notices = [
+        {"id": "subscribe", "kind": "subscribe", "text": SUBSCRIBE_NOTICE_TEXT, "everyHours": 1, "pin": True,
+         "groups": "all", "enabled": True, "order": 1, "createdAt": now, "updatedAt": now, "sent": state(subscribe)},
+        {"id": "rules", "kind": "custom", "text": RULES_NOTICE_TEXT, "everyHours": 8, "pin": False,
+         "groups": "all", "enabled": True, "order": 2, "createdAt": now, "updatedAt": now,
+         "sent": {gid: {"msg": msg, "at": next((g.get("rulesNoticeAt") for g in groups if str(g["id"]) == gid), hour) or hour,
+                        "v": _version_of(now)} for gid, msg in rules.items() if msg}},
+    ]
+    if now < TEMP_NOTICE_UNTIL:
+        notices.append({"id": "temp", "kind": "custom", "text": TEMP_NOTICE_TEXT, "everyHours": 1, "pin": False,
+                        "groups": "all", "enabled": True, "order": 3, "until": TEMP_NOTICE_UNTIL,
+                        "createdAt": now, "updatedAt": now, "sent": state(temp)})
+    return await db.seed_notices_once(notices)
+
+
+def _version_of(value) -> str:
+    return value.isoformat() if hasattr(value, "isoformat") else str(value or "")
+
+
+async def _notice_groups() -> list[dict]:
+    if time.monotonic() - _notice_groups_cache["at"] > NOTICE_GROUPS_TTL:
+        _notice_groups_cache["groups"] = await db.list_active_groups()
+        _notice_groups_cache["at"] = time.monotonic()
+    return _notice_groups_cache["groups"]
+
+
+def _notice_targets(notice: dict, groups: list[dict], now: dt.datetime) -> set[str]:
+    if not notice.get("enabled", True) or notice.get("deleted"):
+        return set()
+    until = notice.get("until")
+    if until and now >= until:
+        return set()
+    wanted = notice.get("groups", "all")
+    out = set()
+    for g in groups:
+        gid = str(g["id"])
+        if g.get("subscriptionsPaused") or not g.get("remindersEnabled", True):
+            continue
+        if wanted != "all" and gid not in {str(x) for x in (wanted or [])}:
+            continue
+        out.add(gid)
+    return out
+
+
+async def _remove_notice_copy(bot: Bot, notice: dict, gid: str, st: dict) -> None:
+    chat_id = int(gid)
+    if st and st.get("msg"):
         try:
-            await bot.delete_message(chat_id=chat_id, message_id=int(group["rulesNoticeId"]))
+            await bot.delete_message(chat_id=chat_id, message_id=int(st["msg"]))
         except TelegramError:
             pass
-    await db.update_group(chat_id, rulesNoticeId=msg.message_id, rulesNoticeAt=now)
-    return True
+    if notice.get("kind") == "subscribe":
+        group = await db.get_group_fresh(chat_id) or {}
+        if group.get("pinnedReminders"):
+            await unpin_reminders(bot, chat_id, group["pinnedReminders"])
+            await db.update_group(chat_id, pinnedReminders=[])
 
 
-async def run_temp_notices(bot: Bot) -> int:
-    """يرسل التنبيه المؤقت فوراً لكل القروبات الحالية (يُستدعى عند تشغيل السيرفر بعد الرفع)."""
-    sent = 0
-    for group in await db.list_active_groups():
-        if group.get("subscriptionsPaused") or not group.get("remindersEnabled", True):
-            continue
-        if await send_temp_notice(bot, int(group["id"]), group):
-            sent += 1
-        await send_rules_notice(bot, int(group["id"]), group)
-    return sent
-
-
-async def send_temp_notice(bot: Bot, chat_id: int, group: dict, now: Optional[dt.datetime] = None) -> bool:
-    """يرسل التنبيه المؤقت ويحذف النسخة السابقة منه حتى لا تتكدس الرسائل في القروب."""
-    if (now or db.utcnow()) >= TEMP_NOTICE_UNTIL:
-        if group.get("tempNoticeId"):  # انتهت المدة: نحذف آخر نسخة مرة واحدة
+async def _send_notice(bot: Bot, notice: dict, gid: str, prev: Optional[dict], now: dt.datetime) -> dict:
+    chat_id = int(gid)
+    version = _version_of(notice.get("updatedAt"))
+    subscribe = notice.get("kind") == "subscribe"
+    group = await db.get_group_fresh(chat_id) or {} if subscribe else {}
+    try:
+        if subscribe:
+            msg = await bot.send_message(chat_id=chat_id, text=build_reminder_text(group, notice.get("text")),
+                                         reply_markup=_subscribe_keyboard(bot.username, chat_id))
+        else:
+            msg = await bot.send_message(chat_id=chat_id, text=str(notice.get("text") or "")[:4000])
+    except TelegramError as exc:
+        logger.warning("تعذر إرسال التنبيه %s في القروب %s: %s", notice.get("id"), chat_id, exc)
+        # نسجّل المحاولة حتى ما نعيدها كل دقيقة، ونحاول بعد مدة التنبيه
+        return {"msg": (prev or {}).get("msg"), "at": now, "v": version}
+    if subscribe:
+        if notice.get("pin", True):
+            await pin_reminder(bot, chat_id, msg.message_id, group.get("pinnedReminders") or [])
+    else:
+        if notice.get("pin"):
             try:
-                await bot.delete_message(chat_id=chat_id, message_id=int(group["tempNoticeId"]))
+                await bot.pin_chat_message(chat_id=chat_id, message_id=msg.message_id, disable_notification=True)
+            except TelegramError as exc:
+                logger.info("تعذر تثبيت التنبيه في %s: %s", chat_id, exc)
+        if prev and prev.get("msg"):
+            try:
+                await bot.delete_message(chat_id=chat_id, message_id=int(prev["msg"]))
             except TelegramError:
                 pass
-            await db.update_group(chat_id, tempNoticeId=None)
-        return False
-    try:
-        msg = await bot.send_message(chat_id=chat_id, text=TEMP_NOTICE_TEXT)
-    except TelegramError as exc:
-        logger.warning("تعذر إرسال التنبيه المؤقت في القروب %s: %s", chat_id, exc)
-        return False
-    if group.get("tempNoticeId"):
-        try:
-            await bot.delete_message(chat_id=chat_id, message_id=int(group["tempNoticeId"]))
-        except TelegramError:
-            pass
-    await db.update_group(chat_id, tempNoticeId=msg.message_id)
-    return True
+    return {"msg": msg.message_id, "at": now, "v": version}
+
+
+async def run_notices(bot: Bot, now: Optional[dt.datetime] = None) -> int:
+    """كل دقيقة: يرسل التنبيهات اللي حان وقتها أو انضافت/تعدلت، ويحذف نسخ المحذوف أو الموقوف."""
+    now = now or db.utcnow()
+    notices = await db.list_notices()
+    if not notices:
+        return 0
+    groups = await _notice_groups()
+    sent_count = 0
+    for notice in sorted(notices, key=lambda n: (n.get("order") or 99, _version_of(n.get("createdAt")))):
+        sent = notice.get("sent") or {}
+        targets = _notice_targets(notice, groups, now)
+        changes: dict = {}
+        for gid, st in sent.items():
+            if gid not in targets:
+                await _remove_notice_copy(bot, notice, gid, st or {})
+                changes[gid] = None
+        version = _version_of(notice.get("updatedAt"))
+        every = dt.timedelta(hours=max(1, min(NOTICE_MAX_HOURS, int(notice.get("everyHours") or 1))))
+        for gid in sorted(targets):
+            st = sent.get(gid)
+            due = (not st or st.get("v") != version or not st.get("at") or now - st["at"] >= every - NOTICE_SLACK)
+            if not due:
+                continue
+            changes[gid] = await _send_notice(bot, notice, gid, st, now)
+            if changes[gid].get("at") == now and changes[gid].get("msg") != (st or {}).get("msg"):
+                sent_count += 1
+        if notice.get("deleted"):
+            await db.delete_notice(notice["id"])
+        elif changes:
+            await db.set_notice_sent(notice["id"], changes)
+    return sent_count
 
 
 PINNED_REMINDERS_KEEP = 7  # البوت يبقي آخر 7 رسائل «الاشتراك إلزامي» مثبتة

@@ -13,13 +13,14 @@ const PAGES = [
   ["accounts", "الحسابات", "🔐"],
   ["link", "ربط قروب", "🔗"],
   ["plans", "الباقات", "📦"],
+  ["notices", "التنبيهات", "📢"],
   ["codes", "أكواد الاشتراك", "🎟️"],
   ["owners", "أصحاب القروبات", "👑"],
   ["groups", "كل القروبات", "👥"],
   ["subs", "كل الاشتراكات", "🧾"],
   ["payouts", "التحويلات", "💸"],
 ];
-const state = { user: null, owners: [], groups: [], subs: [], payouts: [], loaded: 0, q: "" };
+const state = { user: null, owners: [], groups: [], subs: [], payouts: [], notices: [], noticesOk: false, loaded: 0, q: "" };
 
 $$(".logo").forEach((el) => (el.innerHTML = ICONS.cloud));
 $$(".logout").forEach((b) => b.addEventListener("click", () => signOut(auth).then(() => location.replace("/"))));
@@ -81,6 +82,12 @@ if (configured) {
     listen("groups", "groups");
     listen("subscriptions", "subs");
     listen("payouts", "payouts");
+    // التنبيهات منفصلة: لو تعذّر تحميلها ما توقف باقي اللوحة
+    onSnapshot(collection(db, "notices"), (s) => {
+      state.notices = s.docs.map((d) => ({ id: d.id, ...d.data() }));
+      state.noticesOk = true;
+      if (page() === "notices") render();
+    }, (err) => { console.error(err); state.noticesErr = authErrorMessage(err); if (page() === "notices") render(); });
   });
 }
 
@@ -88,11 +95,12 @@ function render() {
   if (state.loaded < 4) return;
   // لا نعيد رسم صفحات النماذج أثناء الكتابة فيها
   if ((page() === "accounts" && $("#newUserForm")) || (page() === "link" && $("#linkPanel")) || (page() === "codes" && $("#giftForm"))
-    || (page() === "groups" && $("#durForm")) || (page() === "plans" && $("#plansForm"))) {
+    || (page() === "groups" && $("#durForm")) || (page() === "plans" && $("#plansForm"))
+    || (page() === "notices" && $("#noticeForm"))) {
     if (page() === "link") checkLinked();
     return;
   }
-  ({ overview, accounts, link, plans, codes, owners, groups, subs, payouts })[page()]();
+  ({ overview, accounts, link, plans, notices, codes, owners, groups, subs, payouts })[page()]();
 }
 
 // ---------------------------------------------------------------------------
@@ -610,6 +618,140 @@ $("#payoutForm").addEventListener("submit", async (e) => {
 });
 
 let durEditFor = null;   // معرّف القروب الذي تُعدَّل مدة ربطه
+
+// ---------------------------------------------------------------------------
+// صفحة التنبيهات: الرسائل اللي ينزلها البوت في القروبات تلقائياً
+// كل تنبيه: نصه، يتكرر كل كم ساعة (1-48)، لأي قروبات، ومثبّت أو لا. الجديد/المعدَّل ينرسل على طول.
+// ---------------------------------------------------------------------------
+const NOTICE_HOURS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 18, 24, 30, 36, 42, 48];
+function everyLabel(h) {
+  h = Number(h) || 1;
+  if (h === 1) return "كل ساعة";
+  if (h === 2) return "كل ساعتين";
+  if (h <= 10) return `كل ${h} ساعات`;
+  if (h === 24) return "كل يوم";
+  if (h === 48) return "كل يومين";
+  return `كل ${h} ساعة`;
+}
+let noticeEdit = null; // null = ما فيه نموذج، "new" = إضافة، أو معرّف التنبيه المعدَّل
+
+function noticeGroupsLabel(n) {
+  if (!Array.isArray(n.groups)) return "كل القروبات";
+  const names = n.groups.map((id) => state.groups.find((g) => g.id === String(id))?.title || id);
+  return names.length ? names.join("، ") : "ولا قروب";
+}
+
+function noticeForm(n) {
+  const isNew = !n;
+  n = n || { text: "", everyHours: 1, groups: "all", pin: false, kind: "custom" };
+  const picked = new Set(Array.isArray(n.groups) ? n.groups.map(String) : []);
+  const groupsList = [...state.groups].filter((g) => g.active !== false)
+    .sort((a, b) => String(a.title || "").localeCompare(String(b.title || ""), "ar"));
+  return `<div class="panel" id="noticePanel"><div class="panel-head"><h2>${isNew ? "➕ تنبيه جديد" : "✏️ تعديل التنبيه"}</h2></div>
+    <form id="noticeForm">
+      <div class="field"><label for="ntText">نص التنبيه</label>
+        <textarea id="ntText" rows="${Math.min(14, Math.max(4, String(n.text || "").split("\n").length + 1))}" maxlength="3500" required placeholder="اكتب التنبيه اللي ينزل في القروب">${esc(n.text || "")}</textarea>
+        ${n.kind === "subscribe" ? '<small class="muted">يتضاف تحته تلقائياً باقات كل قروب بأسعارها وزر «✅ اشترك ✅».</small>' : ""}</div>
+      <div class="filters" style="align-items:flex-end">
+        <div class="field" style="min-width:180px"><label for="ntEvery">يتكرر</label><select id="ntEvery">
+          ${NOTICE_HOURS.map((h) => `<option value="${h}" ${Number(n.everyHours) === h ? "selected" : ""}>${everyLabel(h)}</option>`).join("")}
+        </select></div>
+        <label style="display:flex;gap:8px;align-items:center;margin-bottom:12px"><span class="switch"><input type="checkbox" id="ntPin" ${n.pin ? "checked" : ""}/><span></span></span> تثبيت في القروب</label>
+      </div>
+      <span class="field-title">القروبات</span>
+      <div class="chips">
+        <label class="chip"><input type="radio" name="ntScope" value="all" ${Array.isArray(n.groups) ? "" : "checked"}/><span>كل القروبات</span></label>
+        <label class="chip"><input type="radio" name="ntScope" value="some" ${Array.isArray(n.groups) ? "checked" : ""}/><span>قروبات محددة</span></label>
+      </div>
+      <div id="ntGroups" class="chips" style="margin-top:8px;${Array.isArray(n.groups) ? "" : "display:none"}">
+        ${groupsList.map((g) => `<label class="chip"><input type="checkbox" value="${esc(g.id)}" ${picked.has(g.id) ? "checked" : ""}/><span>${esc(g.title || g.id)}</span></label>`).join("") || '<span class="muted">ما فيه قروبات مربوطة</span>'}
+      </div>
+      <div style="display:flex;gap:10px;margin-top:16px"><button class="btn btn-primary" type="submit">${isNew ? "📢 إضافة وإرسال الحين" : "💾 حفظ وإرسال الحين"}</button>
+        <button class="btn btn-outline" type="button" id="ntCancel">إلغاء</button></div>
+      <p class="muted" style="margin-top:6px">بعد الحفظ البوت يرسله للقروبات خلال دقيقة، وبعدها يكرره حسب المدة ويحذف النسخة السابقة كل مرة.</p>
+    </form></div>`;
+}
+
+function notices() {
+  const list = state.notices.filter((n) => !n.deleted)
+    .sort((a, b) => (a.order ?? 99) - (b.order ?? 99) || (toDate(a.createdAt) || 0) - (toDate(b.createdAt) || 0));
+  const editing = noticeEdit && noticeEdit !== "new" ? list.find((n) => n.id === noticeEdit) : null;
+  if (noticeEdit && noticeEdit !== "new" && !editing) noticeEdit = null;
+  const now = new Date();
+  $("#main").innerHTML = `
+    ${head("التنبيهات", "الرسائل اللي ينزلها البوت في القروبات تلقائياً. عدّل أي تنبيه أو أوقفه أو احذفه، أو أضف تنبيه جديد بمدته.",
+      noticeEdit ? "" : '<button class="btn btn-primary" id="ntAdd">➕ إضافة تنبيه</button>')}
+    ${state.noticesErr ? `<div class="alert alert-error">تعذر تحميل التنبيهات: ${esc(state.noticesErr)}</div>` : ""}
+    ${noticeEdit ? noticeForm(editing) : ""}
+    ${!state.noticesOk && !state.noticesErr ? '<div class="panel"><p class="empty">جاري التحميل…</p></div>' : ""}
+    ${state.noticesOk && !list.length ? '<div class="panel"><p class="empty">ما فيه تنبيهات. اضغط «➕ إضافة تنبيه».</p></div>' : ""}
+    ${list.map((n) => {
+      const until = toDate(n.until);
+      const expired = until && until <= now;
+      const status = expired ? '<span class="badge badge-muted">انتهى</span>'
+        : n.enabled === false ? '<span class="badge badge-warn">موقوف</span>' : '<span class="badge badge-good">شغّال</span>';
+      return `<div class="panel">
+        <div class="panel-head" style="flex-wrap:wrap;gap:8px"><h2>${n.kind === "subscribe" ? "⚠️ تنبيه الاشتراك" : "📢 تنبيه"}</h2>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">${status}
+            <span class="badge badge-muted">${esc(everyLabel(n.everyHours))}</span>
+            ${n.pin ? '<span class="badge badge-muted">📌 مثبّت</span>' : ""}
+            <span class="badge badge-muted">${esc(noticeGroupsLabel(n))}</span>
+            ${until ? `<span class="badge badge-muted">ينتهي ${esc(fmtDateTime(n.until))}</span>` : ""}</div></div>
+        <div style="white-space:pre-wrap;line-height:1.8;background:rgba(0,0,0,.15);border-radius:10px;padding:12px">${esc(n.text || "")}</div>
+        ${n.kind === "subscribe" ? '<small class="muted">+ باقات كل قروب وزر «✅ اشترك ✅» تلقائياً</small>' : ""}
+        <div style="display:flex;gap:10px;margin-top:12px;align-items:center;flex-wrap:wrap">
+          <label style="display:flex;gap:8px;align-items:center" title="إيقاف التنبيه مؤقتاً (تنحذف نسخته من القروبات)"><span class="switch"><input type="checkbox" data-nt-toggle="${esc(n.id)}" ${n.enabled === false ? "" : "checked"}/><span></span></span> ${n.enabled === false ? "موقوف" : "شغّال"}</label>
+          <button class="btn btn-outline btn-sm" data-nt-edit="${esc(n.id)}">✏️ تعديل</button>
+          <button class="btn btn-danger btn-sm" data-nt-del="${esc(n.id)}">🗑️ حذف</button>
+        </div></div>`;
+    }).join("")}`;
+
+  $("#ntAdd")?.addEventListener("click", () => { noticeEdit = "new"; notices(); window.scrollTo(0, 0); });
+  $$("[data-nt-edit]").forEach((b) => b.addEventListener("click", () => { noticeEdit = b.dataset.ntEdit; notices(); window.scrollTo(0, 0); }));
+  const ref = (id) => doc(db, "notices", id);
+  $$("[data-nt-toggle]").forEach((el) => el.addEventListener("change", async () => {
+    try {
+      await updateDoc(ref(el.dataset.ntToggle), { enabled: el.checked, updatedAt: serverTimestamp() });
+      toast(el.checked ? "تم تشغيل التنبيه ✅ وينرسل خلال دقيقة" : "تم إيقاف التنبيه، وتنحذف نسخته من القروبات خلال دقيقة");
+    } catch (err) { el.checked = !el.checked; onErr(err); }
+  }));
+  $$("[data-nt-del]").forEach((b) => b.addEventListener("click", async () => {
+    const n = list.find((x) => x.id === b.dataset.ntDel);
+    const warn = n?.kind === "subscribe" ? "\n\nتنبيه: هذا تنبيه الاشتراك اللي فيه الباقات وزر «اشترك»." : "";
+    if (!confirm("حذف هذا التنبيه نهائياً؟ تنحذف آخر نسخة منه من القروبات." + warn)) return;
+    try {
+      await updateDoc(ref(b.dataset.ntDel), { deleted: true, updatedAt: serverTimestamp() });
+      toast("تم حذف التنبيه 🗑️");
+    } catch (err) { onErr(err); }
+  }));
+  if (!noticeEdit) return;
+  $$('input[name="ntScope"]').forEach((r) => r.addEventListener("change", () => {
+    $("#ntGroups").style.display = document.querySelector('input[name="ntScope"]:checked').value === "some" ? "" : "none";
+  }));
+  $("#ntCancel").addEventListener("click", () => { noticeEdit = null; notices(); });
+  $("#noticeForm").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const text = $("#ntText").value.trim();
+    if (!text) return toast("اكتب نص التنبيه");
+    const some = document.querySelector('input[name="ntScope"]:checked').value === "some";
+    const groups = some ? [...document.querySelectorAll("#ntGroups input:checked")].map((i) => i.value) : "all";
+    if (some && !groups.length) return toast("اختر قروب واحد على الأقل");
+    const data = { text, everyHours: Number($("#ntEvery").value), groups, pin: $("#ntPin").checked, updatedAt: serverTimestamp() };
+    try {
+      if (noticeEdit === "new") {
+        const order = Math.max(10, ...state.notices.map((n) => Number(n.order) || 0)) + 1;
+        const id = "n" + Date.now().toString(36) + crypto.getRandomValues(new Uint32Array(1))[0].toString(36);
+        await setDoc(ref(id), { ...data, kind: "custom", enabled: true, order, createdAt: serverTimestamp() });
+        toast("تمت إضافة التنبيه ✅ وينرسل للقروبات خلال دقيقة");
+      } else {
+        await updateDoc(ref(noticeEdit), data);
+        toast("تم حفظ التنبيه ✅ وينرسل بالتعديل خلال دقيقة");
+      }
+      noticeEdit = null;
+      notices();
+    } catch (err) { onErr(err); }
+  });
+}
 let plansFor = null;     // القروب المختار في صفحة الباقات
 let lastLinked = null;   // آخر قروب انربط (لزر «اضبط باقاته»)
 

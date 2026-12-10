@@ -116,6 +116,12 @@ async def _link_expiry_loop() -> None:
                 logger.info("انتهت مدة الربط وتم فك %s قروب", count)
         except Exception:
             logger.exception("فشل فحص انتهاء مدة الربط")
+        try:
+            count = await app_logic.scheduled_notices()
+            if count:
+                logger.info("التنبيهات: انرسلت %s", count)
+        except Exception:
+            logger.exception("فشل إرسال التنبيهات")
 
 
 async def _startup_webhook() -> None:
@@ -126,12 +132,12 @@ async def _startup_webhook() -> None:
 
 
 async def _startup_temp_notice() -> None:
-    """بعد الرفع: نرسل التنبيه المؤقت فوراً للقروبات الحالية (وبعدها كل ساعة مع التذكير)."""
+    """بعد الرفع: ننقل التنبيهات القديمة لصفحة «التنبيهات» (مرة وحدة) ونرسل المستحق منها."""
     try:
-        app = await app_logic.get_application()
-        logger.info("التنبيه المؤقت عند التشغيل: %s قروب", await bot_handlers.run_temp_notices(app.bot))
+        logger.info("نقل التنبيهات القديمة للصفحة: %s", await bot_handlers.seed_notices())
+        logger.info("التنبيهات عند التشغيل: %s", await app_logic.scheduled_notices())
     except Exception:
-        logger.exception("تعذر إرسال التنبيه المؤقت عند التشغيل")
+        logger.exception("تعذر تجهيز التنبيهات عند التشغيل")
     try:
         app = await app_logic.get_application()
         logger.info("تنظيف التنبيهات القديمة: %s", await bot_handlers.run_warnings_cleanup(app.bot))
