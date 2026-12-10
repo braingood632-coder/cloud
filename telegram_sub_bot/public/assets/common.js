@@ -22,8 +22,26 @@ export const fmtDateTime = (ts) => {
 export const PAID = new Set(["active", "expired"]);
 
 export function isActive(sub, now = new Date()) {
+  // باقة الإعلانات بدون تاريخ انتهاء: نشطة ما دام فيها رصيد
+  if (sub.planAds) return sub.status === "active" && (sub.adsLeft ?? 0) > 0;
   const end = toDate(sub.endDate);
   return sub.status === "active" && end && end >= now;
+}
+
+// «إعلان واحد / إعلانين / 3 إعلانات / 11 إعلان»
+export function adsLabel(n) {
+  n = Number(n) || 0;
+  if (n === 1) return "إعلان واحد";
+  if (n === 2) return "إعلانين";
+  if (n >= 3 && n <= 10) return `${n} إعلانات`;
+  return `${n} إعلان`;
+}
+
+// عمود «ينتهي»: التاريخ، أو رصيد الإعلانات لباقات الإعلانات
+export function subEndText(sub) {
+  if (sub.planAds) return `باقي ${sub.adsLeft ?? 0} من ${adsLabel(sub.planAds)}`;
+  const d = toDate(sub.endDate);
+  return d ? d.toLocaleDateString("en-CA") : "-";
 }
 
 export function statusBadge(sub) {

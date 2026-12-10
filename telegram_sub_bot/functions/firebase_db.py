@@ -142,11 +142,32 @@ def clean_prices(prices) -> dict:
 
 
 MAX_GROUP_PLANS = 6
+MAX_PLAN_ADS = 1000
+
+
+def ads_label(n: int) -> str:
+    """«إعلان واحد / إعلانين / 3 إعلانات / 11 إعلان» بالعربي الصحيح."""
+    n = int(n)
+    if n == 1:
+        return "إعلان واحد"
+    if n == 2:
+        return "إعلانين"
+    if 3 <= n <= 10:
+        return f"{n} إعلانات"
+    return f"{n} إعلان"
+
+
+def plan_label(plan: dict) -> str:
+    """وصف الباقة: عدد الإعلانات لباقات الإعلانات، وإلا المدة بالأيام."""
+    if plan.get("ads"):
+        return ads_label(plan["ads"])
+    return f"{plan['days']} يوم"
 
 
 def clean_plans(plans) -> list[dict]:
     """
-    باقات مخصصة لقروب يحددها الأدمن: [{key, name, days, price}].
+    باقات مخصصة لقروب يحددها الأدمن: [{key, name, days, price}] أو باقة إعلانات [{key, name, ads, price}]
+    (باقة الإعلانات بدون مدة: المشترك يكتب عدد رسائل محدد ثم ينتهي اشتراكه).
     نتجاهل أي باقة ناقصة أو قيمها غير منطقية، وبحد أقصى 6 باقات.
     """
     out, seen = [], set()
@@ -156,11 +177,20 @@ def clean_plans(plans) -> list[dict]:
         key = "".join(ch for ch in str(item.get("key") or "") if ch.isalnum() or ch == "_")[:20]
         name = str(item.get("name") or "").strip()[:40]
         try:
-            days = int(item.get("days"))
             price = round(float(item.get("price")), 2)
+            ads = int(item["ads"]) if item.get("ads") not in (None, "", 0) else None
+            days = None if ads else int(item.get("days"))
         except (TypeError, ValueError):
             continue
-        if not key or key in seen or not name or not (1 <= days <= 3650) or not (1 <= price <= 10000):
+        if not key or key in seen or not name or not (1 <= price <= 10000):
+            continue
+        if ads is not None:
+            if not (1 <= ads <= MAX_PLAN_ADS):
+                continue
+            seen.add(key)
+            out.append({"key": key, "name": name, "ads": ads, "price": price})
+            continue
+        if not (1 <= days <= 3650):
             continue
         seen.add(key)
         out.append({"key": key, "name": name, "days": days, "price": price})
@@ -175,8 +205,8 @@ def group_plans(group: Optional[dict]) -> dict:
     """
     custom_plans = clean_plans((group or {}).get("plans"))
     if custom_plans:
-        return {p["key"]: {"name": p["name"], "days": p["days"], "price": p["price"],
-                           "label": f"{p['days']} يوم"} for p in custom_plans}
+        return {p["key"]: {"name": p["name"], "days": p.get("days"), "ads": p.get("ads"), "price": p["price"],
+                           "label": plan_label(p)} for p in custom_plans}
     custom = clean_prices((group or {}).get("prices"))
     return {key: {**plan, "price": custom.get(key, plan["price"])} for key, plan in PLANS.items()}
 
@@ -381,6 +411,50 @@ async def is_user_active(telegram_user_id: int, group_id: int) -> bool:
     return active
 
 
+def _ad_subs_sync(telegram_user_id: int, group_id: int) -> list:
+    docs = (
+        db()
+        .collection("subscriptions")
+        .where(filter=FieldFilter("telegramUserId", "==", telegram_user_id))
+        .where(filter=FieldFilter("groupId", "==", group_id))
+        .where(filter=FieldFilter("status", "==", "active"))
+        .stream()
+    )
+    subs = [d for d in docs if (d.to_dict().get("planAds") or 0) > 0 and (d.to_dict().get("adsLeft") or 0) > 0]
+    return sorted(subs, key=lambda d: d.to_dict().get("paidAt") or d.to_dict().get("startDate") or utcnow())
+
+
+def _consume_ad_sync(telegram_user_id: int, group_id: int) -> tuple[bool, int]:
+    """
+    يخصم إعلاناً واحداً من أقدم باقة إعلانات نشطة للعضو في هذا القروب.
+    يرجع (انخصم؟، الرصيد الباقي في كل باقاته). لما يصير رصيد الباقة صفر تنتهي (status=expired).
+    """
+    client = db()
+    for snap in _ad_subs_sync(telegram_user_id, group_id):
+        ref = snap.reference
+
+        @firestore.transactional
+        def txn(transaction):
+            fresh = ref.get(transaction=transaction).to_dict() or {}
+            left = int(fresh.get("adsLeft") or 0)
+            if fresh.get("status") != "active" or left <= 0:
+                return False
+            update = {"adsLeft": left - 1, "lastAdAt": utcnow()}
+            if left - 1 <= 0:
+                update.update({"status": "expired", "adsUsedUpAt": utcnow()})
+            transaction.update(ref, update)
+            return True
+
+        if txn(client.transaction()):
+            remaining = sum(int(d.to_dict().get("adsLeft") or 0) for d in _ad_subs_sync(telegram_user_id, group_id))
+            return True, remaining
+    return False, 0
+
+
+async def consume_ad(telegram_user_id: int, group_id: int) -> tuple[bool, int]:
+    return await _run(_consume_ad_sync, telegram_user_id, group_id)
+
+
 def compute_shares(amount: float) -> tuple[float, float]:
     """يرجع (حصة صاحب القروب، عمولة المنصة)."""
     commission = round(amount * settings.PLATFORM_COMMISSION_PERCENT / 100.0, 2)
@@ -409,7 +483,8 @@ async def create_pending_subscription(
                 "ownerUid": group["ownerUid"],
                 "planKey": plan_key,
                 "planName": plan["name"],
-                "planDays": plan["days"],
+                "planDays": plan.get("days"),
+                "planAds": plan.get("ads"),
                 "amount": plan["price"],
                 "ownerShare": owner_share,
                 "commission": commission,
@@ -439,11 +514,16 @@ def _activate_sync(invoice_id: str, payment_id: Optional[str], phone: Optional[s
     if data.get("status") == "active" or data.get("status") == "expired":
         return "already", data
 
-    # التجديد: لو عنده اشتراك نشط في نفس القروب نكمّل من تاريخ انتهائه
-    current_end = _active_end_date_sync(data["telegramUserId"], data["groupId"])
     now = utcnow()
-    start = current_end if current_end and current_end > now else now
-    end = start + dt.timedelta(days=int(data.get("planDays") or PLANS.get(data["planKey"], {}).get("days", 30)))
+    ads = int(data.get("planAds") or 0)
+    if ads:
+        # باقة إعلانات: بدون مدة، تنتهي لما يخلص رصيد الإعلانات
+        start, end = now, None
+    else:
+        # التجديد: لو عنده اشتراك نشط في نفس القروب نكمّل من تاريخ انتهائه
+        current_end = _active_end_date_sync(data["telegramUserId"], data["groupId"])
+        start = current_end if current_end and current_end > now else now
+        end = start + dt.timedelta(days=int(data.get("planDays") or PLANS.get(data["planKey"], {}).get("days", 30)))
 
     @firestore.transactional
     def txn(transaction):
@@ -451,6 +531,8 @@ def _activate_sync(invoice_id: str, payment_id: Optional[str], phone: Optional[s
         if fresh.get("status") != "pending" and fresh.get("status") != "canceled":
             return "already", fresh
         update = {"status": "active", "startDate": start, "endDate": end, "paidAt": now}
+        if ads:
+            update["adsLeft"] = ads
         if payment_id:
             update["paymentId"] = payment_id
         if phone:

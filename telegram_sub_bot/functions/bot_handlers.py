@@ -17,6 +17,7 @@ from __future__ import annotations
 import asyncio
 import datetime as dt
 import html
+import time
 import logging
 from typing import Callable, Optional
 from urllib.parse import urlencode
@@ -77,7 +78,7 @@ def _plans_keyboard(chat_id: int, group: Optional[dict] = None) -> InlineKeyboar
     rows = []
     for key, plan in db.group_plans(group).items():
         price = f"{plan['price']:.2f}".rstrip("0").rstrip(".")
-        label = f"{plan['name']} -> {price} ريال -> {plan['days']} يوم"
+        label = f"{plan['name']} -> {price} ريال -> {db.plan_label(plan)}"
         # الزر يفتح صفحة الدفع مباشرة (Telegram WebApp): الصفحة تنشئ الفاتورة وتحوّل لميسر فوراً
         url = f"{settings.API_BASE_URL}/pay?{urlencode({'g': chat_id, 'p': key})}"
         rows.append([InlineKeyboardButton(label, web_app=WebAppInfo(url=url))])
@@ -261,8 +262,12 @@ async def mysubs_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         await update.effective_message.reply_text("لا يوجد لديك أي اشتراك نشط حالياً.")
         return
     lines = ["📋 اشتراكاتك النشطة:\n"]
-    for s in sorted(subs, key=lambda x: x.get("endDate")):
-        lines.append(f"• {s.get('groupTitle', '')} — {s.get('planName', '')} — حتى {_fmt_date(s.get('endDate'))}")
+    for s in sorted(subs, key=lambda x: (x.get("endDate") is None, x.get("endDate") or dt.datetime.min.replace(tzinfo=dt.timezone.utc))):
+        if s.get("planAds"):
+            left = f"باقي لك {db.ads_label(s.get('adsLeft') or 0)}"
+        else:
+            left = f"حتى {_fmt_date(s.get('endDate'))}"
+        lines.append(f"• {s.get('groupTitle', '')} — {s.get('planName', '')} — {left}")
     await update.effective_message.reply_text("\n".join(lines))
 
 
@@ -394,6 +399,51 @@ async def delete_due_warnings(bot: Bot, chat_id: Optional[int] = None) -> None:
             pass
 
 
+# ألبوم الصور (عدة صور بنفس media_group_id) يُحسب إعلاناً واحداً: نتذكر آخر ألبوم انخصم لكل عضو
+_ad_albums: dict[tuple[int, int], tuple[str, float]] = {}
+AD_ALBUM_WINDOW = 120  # ثانية
+
+
+async def _use_ad_if_any(bot: Bot, message, user, chat, group: dict) -> bool:
+    """
+    باقة الإعلانات: كل رسالة من المشترك تخصم إعلاناً من رصيده (الألبوم = إعلان واحد).
+    يرجع True لو الرسالة مسموحة. لما يخلص رصيده نبلّغه مرة وحدة إنه يشترك من جديد.
+    """
+    key = (chat.id, user.id)
+    album = message.media_group_id
+    now = time.monotonic()
+    if album:
+        last = _ad_albums.get(key)
+        if last and last[0] == album and now - last[1] < AD_ALBUM_WINDOW:
+            return True  # بقية صور نفس الإعلان
+    used, remaining = await db.consume_ad(user.id, chat.id)
+    if not used:
+        return False
+    if album:
+        _ad_albums[key] = (album, now)
+    if remaining <= 0:
+        text = (
+            f"⚠️ خلصت إعلاناتك في «{group.get('title', '')}».\n"
+            "للنشر مرة ثانية اشترك من جديد بالضغط على الزر 👇"
+        )
+        try:
+            await bot.send_message(chat_id=user.id, text=text,
+                                   reply_markup=_subscribe_keyboard(bot.username, chat.id))
+        except TelegramError:
+            # العضو ما فتح البوت في الخاص: نبلّغه داخل القروب وتنحذف الرسالة بعد ثواني
+            try:
+                note = await bot.send_message(
+                    chat_id=chat.id,
+                    text=f"{user.mention_html()}\n{html.escape(text)}",
+                    parse_mode=ParseMode.HTML,
+                    reply_markup=_subscribe_keyboard(bot.username, chat.id),
+                )
+                await schedule_warning_delete(note.chat_id, note.message_id)
+            except TelegramError:
+                logger.info("تعذر إبلاغ العضو %s بانتهاء إعلاناته", user.id)
+    return True
+
+
 async def guard_group_messages(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     message = update.effective_message
     user = update.effective_user
@@ -452,6 +502,9 @@ async def guard_group_messages(update: Update, context: ContextTypes.DEFAULT_TYP
     if await db.is_user_active(user.id, chat.id):
         return
 
+    if await _use_ad_if_any(context.bot, message, user, chat, group):
+        return
+
     try:
         await message.delete()
     except TelegramError:
@@ -484,7 +537,10 @@ def build_reminder_text(group: Optional[dict] = None) -> str:
     lines = ["⚠️ الاشتراك إلزامي للجميع لمنع الأرقام الوهمية والمحتالين ⚠️", "", "باقات الاشتراك:"]
     for plan in db.group_plans(group).values():
         price = f"{plan['price']:.2f}".rstrip("0").rstrip(".")
-        lines.append(f"- {plan['name']}: {price} ريال لمدة {plan['days']} يوم")
+        if plan.get("ads"):
+            lines.append(f"- {plan['name']}: {price} ريال مقابل {db.ads_label(plan['ads'])}")
+        else:
+            lines.append(f"- {plan['name']}: {price} ريال لمدة {plan['days']} يوم")
     return "\n".join(lines)
 
 

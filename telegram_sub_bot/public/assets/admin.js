@@ -1,6 +1,6 @@
 // لوحة أدمن المنصة: كل أصحاب القروبات، المستحقات، وتسجيل التحويلات
 import {
-  $, $$, esc, num, sar, fmtDate, fmtDateTime, toDate, isActive, statusBadge, PAID, toast,
+  $, $$, esc, num, sar, fmtDate, fmtDateTime, toDate, isActive, statusBadge, PAID, toast, subEndText, adsLabel,
   summarize, renderDailyChart, renderPlanBars, ICONS, authErrorMessage, downloadCSV, normDigits,
 } from "/assets/common.js";
 import {
@@ -377,7 +377,10 @@ function effectivePlans(g) {
 function planRow(p) {
   return `<div class="plan-row" data-key="${esc(p.key || "")}" style="display:flex;gap:8px;flex-wrap:wrap;align-items:flex-end;margin-bottom:8px">
     <div class="field" style="flex:2;min-width:140px;margin:0"><label>اسم الباقة</label><input class="pl-name" maxlength="40" value="${esc(p.name || "")}" placeholder="الباقة الذهبية" /></div>
-    <div class="field" style="flex:1;min-width:90px;margin:0"><label>المدة (يوم)</label><input class="pl-days ltr" type="number" inputmode="numeric" min="1" max="3650" value="${esc(p.days ?? "")}" placeholder="30" /></div>
+    <div class="field" style="flex:1;min-width:120px;margin:0"><label>نوع الباقة</label><select class="pl-type">
+      <option value="days" ${p.ads ? "" : "selected"}>بالمدة (أيام)</option>
+      <option value="ads" ${p.ads ? "selected" : ""}>بعدد الإعلانات</option></select></div>
+    <div class="field" style="flex:1;min-width:90px;margin:0"><label class="pl-num-label">${p.ads ? "عدد الإعلانات" : "المدة (يوم)"}</label><input class="pl-num ltr" type="number" inputmode="numeric" min="1" max="${p.ads ? 1000 : 3650}" value="${esc((p.ads ?? p.days) ?? "")}" placeholder="${p.ads ? 3 : 30}" /></div>
     <div class="field" style="flex:1;min-width:90px;margin:0"><label>السعر (ريال)</label><input class="pl-price ltr" type="number" inputmode="decimal" min="1" max="10000" step="any" value="${esc(p.price ?? "")}" placeholder="50" /></div>
     <button type="button" class="btn btn-danger btn-sm pl-del" title="حذف الباقة">🗑️ حذف</button>
   </div>`;
@@ -393,6 +396,14 @@ function planEditor(prefix, plans) {
 function bindPlanEditor(prefix) {
   const box = $(`#${prefix}_plans`);
   if (!box) return;
+  box.addEventListener("change", (e) => {
+    const sel = e.target.closest(".pl-type");
+    if (!sel) return;
+    const row = sel.closest(".plan-row"), ads = sel.value === "ads", input = row.querySelector(".pl-num");
+    row.querySelector(".pl-num-label").textContent = ads ? "عدد الإعلانات" : "المدة (يوم)";
+    input.max = ads ? 1000 : 3650;
+    input.placeholder = ads ? "3" : "30";
+  });
   box.addEventListener("click", (e) => {
     const del = e.target.closest(".pl-del");
     if (!del) return;
@@ -411,20 +422,23 @@ function readPlans(prefix) {
   const out = [];
   for (const row of rows) {
     const name = row.querySelector(".pl-name").value.trim();
-    const days = Number(normDigits(row.querySelector(".pl-days").value));
+    const isAds = row.querySelector(".pl-type").value === "ads";
+    const n = Number(normDigits(row.querySelector(".pl-num").value));
     const price = Number(normDigits(row.querySelector(".pl-price").value));
     if (!name) { toast("اكتب اسم كل باقة"); return null; }
-    if (!(Number.isInteger(days) && days >= 1 && days <= 3650)) { toast(`مدة الباقة «${name}» لازم تكون عدد أيام صحيح`); return null; }
+    if (isAds && !(Number.isInteger(n) && n >= 1 && n <= 1000)) { toast(`عدد إعلانات الباقة «${name}» لازم يكون رقم صحيح من 1 إلى 1000`); return null; }
+    if (!isAds && !(Number.isInteger(n) && n >= 1 && n <= 3650)) { toast(`مدة الباقة «${name}» لازم تكون عدد أيام صحيح`); return null; }
     if (!(price >= 1 && price <= 10000)) { toast(`سعر الباقة «${name}» لازم يكون بين 1 و 10000 ريال`); return null; }
     const key = row.dataset.key || "p" + crypto.getRandomValues(new Uint32Array(1))[0].toString(36);
-    out.push({ key, name, days, price: Math.round(price * 100) / 100 });
+    out.push(isAds ? { key, name, ads: n, price: Math.round(price * 100) / 100 }
+                   : { key, name, days: n, price: Math.round(price * 100) / 100 });
   }
   if (!out.length) { toast("لازم باقة وحدة على الأقل"); return null; }
   return out;
 }
 
 const plansText = (g) => effectivePlans(g).map((p) =>
-  `<span class="sub">${esc(p.name)} — ${num(p.days)} يوم — <b>${num(p.price)}</b> ر.س</span>`).join("");
+  `<span class="sub">${esc(p.name)} — ${p.ads ? esc(adsLabel(p.ads)) : num(p.days) + " يوم"} — <b>${num(p.price)}</b> ر.س</span>`).join("");
 
 function checkLinked() {
   if (!pendingLink) return;
@@ -705,7 +719,7 @@ function subs() {
       <thead><tr><th>العضو</th><th>القروب</th><th>صاحب القروب</th><th>الباقة</th><th>المبلغ</th><th>العمولة</th><th>تاريخ الدفع</th><th>الانتهاء</th><th>الحالة</th><th>رقم الفاتورة</th></tr></thead>
       <tbody>${rows.map((s) => `<tr><td><b>${esc(s.telegramName)}</b><span class="sub ltr">${s.telegramUsername ? "@" + esc(s.telegramUsername) : esc(s.telegramUserId)}</span></td>
         <td>${esc(s.groupTitle)}</td><td>${esc(ownerName(s.ownerUid))}</td><td>${esc(s.planName)}</td><td>${sar(s.amount)}</td><td>${sar(s.commission || 0)}</td>
-        <td>${fmtDateTime(s.paidAt)}</td><td>${fmtDate(s.endDate)}</td><td>${statusBadge(s)}</td><td class="ltr"><small>${esc(s.invoiceId || s.id)}</small></td></tr>`).join("")}</tbody></table></div>`
+        <td>${fmtDateTime(s.paidAt)}</td><td>${s.planAds ? esc(subEndText(s)) : fmtDate(s.endDate)}</td><td>${statusBadge(s)}</td><td class="ltr"><small>${esc(s.invoiceId || s.id)}</small></td></tr>`).join("")}</tbody></table></div>`
       : '<div class="empty">لا توجد اشتراكات</div>';
   };
   draw();

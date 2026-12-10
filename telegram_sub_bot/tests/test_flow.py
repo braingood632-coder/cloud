@@ -731,3 +731,60 @@ def test_group_guard_runs_on_commands():
     assert not any(isinstance(h, MessageHandler) and h.callback is bot_handlers.guard_group_messages for h in app.handlers[0])
     cmds = {next(iter(h.commands)): h for h in app.handlers[0] if isinstance(h, CommandHandler)}
     assert {"start", "mysubs", "link"} <= set(cmds)
+
+
+async def test_ad_plans():
+    """باقة بعدد إعلانات: كل رسالة تخصم إعلان (الألبوم = إعلان واحد)، ولما يخلص يرجع غير مشترك."""
+    gid, member = -100777, 333
+    owner = create_owner(email="ads-owner@example.com")
+    plans = [
+        {"key": "pa", "name": "باقة إعلانات", "ads": 3, "price": 20},
+        {"key": "pd", "name": "شهر", "days": 30, "price": 40},
+        {"key": "bad", "name": "غلط", "ads": 5000, "price": 20},
+    ]
+    assert [p["key"] for p in db.clean_plans(plans)] == ["pa", "pd"]
+    db.db().collection("groups").document(str(gid)).set(
+        {"ownerUid": owner, "title": "قروب إعلانات", "active": True, "plans": plans})
+    group = await db.get_linked_group(gid)
+    gp = db.group_plans(group)
+    assert gp["pa"]["ads"] == 3 and gp["pa"]["label"] == "3 إعلانات" and gp["pd"]["label"] == "30 يوم"
+    text = bot_handlers.build_reminder_text(group)
+    assert "- باقة إعلانات: 20 ريال مقابل 3 إعلانات" in text and "- شهر: 40 ريال لمدة 30 يوم" in text
+    assert "-> 3 إعلانات" in str(bot_handlers._plans_keyboard(gid, group).to_dict())
+    assert [db.ads_label(n) for n in (1, 2, 3, 11)] == ["إعلان واحد", "إعلانين", "3 إعلانات", "11 إعلان"]
+
+    await db.create_pending_subscription("ads_1", {"id": member, "name": "معلن"}, group, gid, "pa")
+    status, data = await db.activate_subscription("ads_1", "pay_ads")
+    assert status == "ok" and data["adsLeft"] == 3 and data["endDate"] is None
+    assert not await db.is_user_active(member, gid)  # ما هي باقة مدة
+
+    async def post(album=None):
+        upd = make_update(member, chat_id=gid)
+        upd.effective_message.media_group_id = album
+        ctx = make_ctx()
+        await bot_handlers.guard_group_messages(upd, ctx)
+        return upd, ctx
+
+    left = lambda: db.db().collection("subscriptions").document("ads_1").get().to_dict()  # noqa: E731
+    upd, _ = await post()
+    upd.effective_message.delete.assert_not_awaited()
+    assert left()["adsLeft"] == 2
+
+    pm = make_update(member, chat_type=ChatType.PRIVATE, chat_id=member)
+    await bot_handlers.mysubs_command(pm, make_ctx())
+    assert "باقي لك إعلانين" in pm.effective_message.reply_text.call_args.args[0]
+
+    for _ in range(3):  # ألبوم من 3 صور = إعلان واحد
+        upd, _ = await post(album="A1")
+        upd.effective_message.delete.assert_not_awaited()
+    assert left()["adsLeft"] == 1
+
+    upd, ctx = await post()  # آخر إعلان: ينشر وينبّه إن إعلاناته خلصت
+    upd.effective_message.delete.assert_not_awaited()
+    assert left()["adsLeft"] == 0 and left()["status"] == "expired"
+    assert "خلصت إعلاناتك" in ctx.bot.send_message.call_args.kwargs["text"]
+    assert ctx.bot.send_message.call_args.kwargs["chat_id"] == member
+
+    upd, ctx = await post()  # بعدها يرجع غير مشترك: تنحذف رسالته
+    upd.effective_message.delete.assert_awaited()
+    assert "الاشتراك إلزامي" in ctx.bot.send_message.call_args.kwargs["text"]

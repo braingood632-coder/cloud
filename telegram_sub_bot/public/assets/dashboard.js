@@ -1,6 +1,6 @@
 // لوحة تحكم صاحب القروب
 import {
-  $, $$, esc, num, sar, fmtDate, fmtDateTime, toDate, isActive, statusBadge, PAID, toast,
+  $, $$, esc, num, sar, fmtDate, fmtDateTime, toDate, isActive, statusBadge, PAID, toast, subEndText,
   summarize, renderDailyChart, renderPlanBars, downloadCSV, ICONS, authErrorMessage,
 } from "/assets/common.js";
 import {
@@ -177,7 +177,7 @@ function subsTable(rows, withGroup = true) {
       <td>${sar(s.amount)}</td>
       <td>${sar(s.ownerShare ?? s.amount)}</td>
       <td>${fmtDate(s.startDate)}</td>
-      <td>${fmtDate(s.endDate)}</td>
+      <td>${s.planAds ? esc(subEndText(s)) : fmtDate(s.endDate)}</td>
       <td>${statusBadge(s)}</td></tr>`).join("")}</tbody></table></div>`;
 }
 
@@ -282,7 +282,7 @@ function subscribers() {
   $("#exportCsv").addEventListener("click", () => {
     const rows = filteredSubs().map((s) => [
       s.telegramName, s.telegramUsername ? "@" + s.telegramUsername : "", s.telegramUserId, groupTitle(s), s.planName,
-      s.amount, s.ownerShare ?? s.amount, fmtDate(s.startDate), fmtDate(s.endDate),
+      s.amount, s.ownerShare ?? s.amount, fmtDate(s.startDate), s.planAds ? subEndText(s) : fmtDate(s.endDate),
       isActive(s) ? "نشط" : PAID.has(s.status) ? "منتهي" : s.status === "pending" ? "بانتظار الدفع" : "ملغي",
     ]);
     downloadCSV("cloud-subscribers.csv", [["الاسم", "المعرف", "Telegram ID", "القروب", "الباقة", "المبلغ", "حصتك", "البداية", "الانتهاء", "الحالة"], ...rows]);

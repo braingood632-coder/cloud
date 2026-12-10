@@ -138,7 +138,9 @@ async def verify_and_activate(invoice_id: str) -> str:
                     "✅ تم تفعيل اشتراكك بنجاح!\n\n"
                     f"👥 المجموعة: {data.get('groupTitle', '')}\n"
                     f"📦 الباقة: {data.get('planName', '')}\n"
-                    f"📅 صالح حتى: {data['endDate'].strftime('%Y-%m-%d')}\n\n"
+                    + (f"📢 عدد الإعلانات: {db.ads_label(data['planAds'])}\n\n" if data.get("planAds")
+                       else f"📅 صالح حتى: {data['endDate'].strftime('%Y-%m-%d')}\n\n")
+                    +
                     "يمكنك الآن النشر داخل المجموعة بكل حرية 🎉"
                 ),
             )
