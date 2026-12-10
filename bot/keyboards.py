@@ -67,11 +67,14 @@ def facade_kb() -> InlineKeyboardMarkup:
     return grid(items, 2, [("⏭ تخطي", "fac:skip")])
 
 
-def contact_kb() -> ReplyKeyboardMarkup:
+def contact_kb(skip: bool = False) -> ReplyKeyboardMarkup:
+    last = [KeyboardButton(text=C.BTN_CANCEL)]
+    if skip:
+        last.insert(0, KeyboardButton(text=C.BTN_SKIP))
     return ReplyKeyboardMarkup(
         keyboard=[
             [KeyboardButton(text="📱 أرسل رقمي", request_contact=True)],
-            [KeyboardButton(text=C.BTN_CANCEL)],
+            last,
         ],
         resize_keyboard=True,
     )
@@ -89,7 +92,7 @@ def location_kb() -> ReplyKeyboardMarkup:
 
 def photos_kb() -> ReplyKeyboardMarkup:
     return ReplyKeyboardMarkup(
-        keyboard=[[KeyboardButton(text=C.BTN_DONE)], [KeyboardButton(text=C.BTN_CANCEL)]],
+        keyboard=[[KeyboardButton(text=C.BTN_DONE)], [KeyboardButton(text=C.BTN_SKIP), KeyboardButton(text=C.BTN_CANCEL)]],
         resize_keyboard=True,
     )
 

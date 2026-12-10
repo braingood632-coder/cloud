@@ -25,8 +25,8 @@ def short(p: Property) -> str:
     feat = "\n⭐ مميز" if p.featured_until and p.featured_until > now() else ""
     return (
         f"🔖 <b>إعلان {p.id}</b> | {C.STATUS_AR[p.status]}\n"
-        f"{h(p.ptype)} {C.DEALS[p.deal]} - {h(p.city)}، {h(p.district)}\n"
-        f"📐 {int(p.area)} م² | 💰 {fmt_price(p.price)}\n👁 المشاهدات: {p.views}{exp}{rr}{feat}"
+        f"{h(p.ptype)} {C.DEALS[p.deal]} - {h(p.city)}" + (f"، {h(p.district)}" if p.district else "") + "\n"
+        f"📐 {(str(int(p.area)) + ' م²') if p.area else '-'} | 💰 {fmt_price(p.price) if p.price else 'على السوم'}\n👁 المشاهدات: {p.views}{exp}{rr}{feat}"
     )
 
 

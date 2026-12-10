@@ -75,7 +75,8 @@ async def got_city(cb: CallbackQuery, state: FSMContext):
         city = C.CITIES[int(v)]
         await state.update_data(city=city)
         await state.set_state(Add.district)
-        await cb.message.edit_text(f"✔️ {city}\n\n🏘 اكتب اسم الحي (مثال: النرجس):")
+        await cb.message.edit_text(f"✔️ {city}")
+        await cb.message.answer("🏘 اكتب اسم الحي (مثال: النرجس) أو اضغط تخطي:", reply_markup=cancel_kb(skip=True))
     await cb.answer()
 
 
@@ -83,12 +84,13 @@ async def got_city(cb: CallbackQuery, state: FSMContext):
 async def got_city_other(message: Message, state: FSMContext):
     await state.update_data(city=message.text.strip()[:60])
     await state.set_state(Add.district)
-    await message.answer("🏘 اكتب اسم الحي:")
+    await message.answer("🏘 اكتب اسم الحي أو اضغط تخطي:", reply_markup=cancel_kb(skip=True))
 
 
+@router.message(Add.district, SKIP)
 @router.message(Add.district, TEXT_INPUT)
 async def got_district(message: Message, state: FSMContext):
-    await state.update_data(district=message.text.strip()[:100])
+    await state.update_data(district="" if message.text == C.BTN_SKIP else message.text.strip()[:100])
     await state.set_state(Add.ptype)
     await message.answer("🏘 نوع العقار:", reply_markup=ptype_kb("at"))
 
@@ -98,37 +100,59 @@ async def got_ptype(cb: CallbackQuery, state: FSMContext):
     ptype = C.PTYPES[int(cb.data.split(":")[1])]
     await state.update_data(ptype=ptype)
     await state.set_state(Add.area)
-    await cb.message.edit_text(f"✔️ {ptype}\n\n📐 اكتب المساحة بالمتر المربع (مثال: 375):")
+    await cb.message.edit_text(f"✔️ {ptype}")
+    await cb.message.answer("📐 اكتب المساحة بالمتر المربع (مثال: 375) أو اضغط تخطي:", reply_markup=cancel_kb(skip=True))
     await cb.answer()
+
+
+@router.message(Add.area, SKIP)
+async def skip_area(message: Message, state: FSMContext):
+    await state.update_data(area=None)
+    await ask_price(message, state)
 
 
 @router.message(Add.area, TEXT_INPUT)
 async def got_area(message: Message, state: FSMContext):
     v = parse_number(message.text)
     if not v or v < 10 or v > 10_000_000:
-        await message.answer("اكتب المساحة رقم فقط، مثال: 375")
+        await message.answer("اكتب المساحة رقم فقط، مثال: 375، أو اضغط تخطي")
         return
     await state.update_data(area=v)
+    await ask_price(message, state)
+
+
+async def ask_price(message: Message, state: FSMContext):
     await state.set_state(Add.price)
     data = await state.get_data()
     hint = " (الإيجار السنوي)" if data["deal"] == "rent" else ""
-    await message.answer(f"💰 اكتب السعر{hint}\nمثال: 950 ألف ، 1.2 مليون ، 45000")
+    await message.answer(f"💰 اكتب السعر{hint}\nمثال: 950 ألف ، 1.2 مليون ، 45000\nأو اضغط تخطي ويظهر «على السوم»",
+                         reply_markup=cancel_kb(skip=True))
+
+
+@router.message(Add.price, SKIP)
+async def skip_price(message: Message, state: FSMContext):
+    await state.update_data(price=None)
+    await after_price(message, state)
 
 
 @router.message(Add.price, TEXT_INPUT)
 async def got_price(message: Message, state: FSMContext):
     v = parse_number(message.text)
     if not v or v < 500:
-        await message.answer("ما فهمت السعر، اكتبه مثل: 950 ألف أو 1.2 مليون أو 950000")
+        await message.answer("ما فهمت السعر، اكتبه مثل: 950 ألف أو 1.2 مليون، أو اضغط تخطي")
         return
     await state.update_data(price=v)
+    await after_price(message, state)
+
+
+async def after_price(message: Message, state: FSMContext):
     data = await state.get_data()
     if data["ptype"] in C.NO_ROOMS:
         await state.update_data(rooms=None)
         await ask_facade(message, state)
     else:
         await state.set_state(Add.rooms)
-        await message.answer(f"✔️ {fmt_price(v)}\n\n🛏 كم عدد الغرف؟", reply_markup=cancel_kb(skip=True))
+        await message.answer("🛏 كم عدد الغرف؟ أو اضغط تخطي", reply_markup=cancel_kb(skip=True))
 
 
 @router.message(Add.rooms, SKIP)
@@ -181,7 +205,7 @@ async def ask_photos(message: Message, state: FSMContext):
     await state.set_state(Add.photos)
     await state.update_data(photos=[])
     await message.answer(
-        f"📸 أرسل صور العقار (حتى {C.MAX_PHOTOS} صور)، وبعد ما تخلص اضغط «{C.BTN_DONE}».",
+        f"📸 أرسل صور العقار (حتى {C.MAX_PHOTOS} صور)، وبعد ما تخلص اضغط «{C.BTN_DONE}».\nأو اضغط «{C.BTN_SKIP}» إذا ما عندك صور.",
         reply_markup=photos_kb(),
     )
 
@@ -201,15 +225,15 @@ async def got_photo(message: Message, state: FSMContext):
         await message.answer(f"وصلت {C.MAX_PHOTOS} صور (الحد الأقصى). اضغط «{C.BTN_DONE}».")
 
 
-@router.message(Add.photos, F.text == C.BTN_DONE)
+@router.message(Add.photos, F.text.in_({C.BTN_DONE, C.BTN_SKIP}))
 async def photos_done(message: Message, state: FSMContext):
     data = await state.get_data()
-    if not data.get("photos"):
-        await message.answer("أرسل صورة وحدة على الأقل 📸")
+    if not data.get("photos") and message.text == C.BTN_DONE:
+        await message.answer(f"ما وصلتني صور. أرسل صورة أو اضغط «{C.BTN_SKIP}»")
         return
     await state.set_state(Add.location)
     await message.answer(
-        f"✔️ {len(data['photos'])} صور\n\n📍 أرسل موقع العقار: من 📎 ← الموقع، أو الصق رابط قوقل ماب، أو اضغط تخطي.",
+        f"✔️ {len(data.get('photos', []))} صور\n\n📍 أرسل موقع العقار: من 📎 ← الموقع، أو الصق رابط قوقل ماب، أو اضغط تخطي.",
         reply_markup=location_kb(),
     )
 
@@ -247,7 +271,18 @@ async def got_location_text(message: Message, state: FSMContext):
 
 async def ask_contact(message: Message, state: FSMContext):
     await state.set_state(Add.contact)
-    await message.answer("📞 وسيلة التواصل: اضغط «أرسل رقمي» أو اكتب رقم الجوال (مثال: 0501234567)", reply_markup=contact_kb())
+    await message.answer(
+        "📞 وسيلة التواصل: اضغط «أرسل رقمي» أو اكتب رقم الجوال (مثال: 0501234567)\n"
+        "أو اضغط تخطي ويتواصلون معك على تيليجرام",
+        reply_markup=contact_kb(skip=True),
+    )
+
+
+@router.message(Add.contact, SKIP)
+async def skip_contact(message: Message, state: FSMContext):
+    u = message.from_user
+    await state.update_data(contact=f"@{u.username}" if u.username else f"tg:{u.id}")
+    await ask_license(message, state)
 
 
 @router.message(Add.contact, F.contact)
@@ -312,14 +347,20 @@ async def show_preview(message: Message, state: FSMContext, bot: Bot):
         [InlineKeyboardButton(text="❌ إلغاء", callback_data="asub:no")],
     ])
     await message.answer("آخر خطوة 👇", reply_markup=remove_kb)
-    await bot.send_photo(message.chat.id, data["photos"][0]["id"], caption=text[:1024], reply_markup=kb)
+    if data.get("photos"):
+        await bot.send_photo(message.chat.id, data["photos"][0]["id"], caption=text[:1024], reply_markup=kb)
+    else:
+        await message.answer(text, reply_markup=kb)
 
 
 @router.callback_query(Add.confirm, F.data.startswith("asub:"))
 async def submit(cb: CallbackQuery, state: FSMContext, bot: Bot):
     if cb.data.endswith("no"):
         await state.clear()
-        await cb.message.edit_caption(caption="تم إلغاء الإعلان.")
+        if cb.message.photo:
+            await cb.message.edit_caption(caption="تم إلغاء الإعلان.")
+        else:
+            await cb.message.edit_text("تم إلغاء الإعلان.")
         await cb.message.answer("القائمة الرئيسية 👇", reply_markup=main_menu(cb.from_user.id))
         await cb.answer()
         return

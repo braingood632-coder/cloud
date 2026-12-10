@@ -18,7 +18,7 @@ from ..services import (
     apply_upgrade, approve_property, delete_group_messages, get_office, reject_property, request_summary,
     send_property, stats_text,
 )
-from ..utils import h
+from ..utils import contact_html, h
 
 log = logging.getLogger(__name__)
 router = Router()
@@ -66,7 +66,7 @@ async def pending_list(cb: CallbackQuery, bot: Bot):
         await cb.message.answer("✅ ما فيه عقارات معلقة")
         return
     for p in props:
-        header = f"⏳ مراجعة | المعلن <code>{p.owner_id}</code> | 📞 {h(p.contact)}"
+        header = f"⏳ مراجعة | المعلن <code>{p.owner_id}</code> | 📞 {contact_html(p.contact)}"
         if p.duplicate_of:
             header += f"\n⚠️ يحتمل مكرر للإعلان {p.duplicate_of}"
         await send_property(bot, cb.message.chat.id, p, offices[p.id], reply_markup=review_kb(p.id), header=header)
@@ -278,7 +278,7 @@ async def prop_lookup(message: Message, state: FSMContext, bot: Bot):
     if not p:
         await message.answer("ما لقيت الإعلان")
         return
-    header = f"الحالة: {C.STATUS_AR.get(p.status, p.status)} | المعلن <code>{p.owner_id}</code> | 📞 {h(p.contact)}"
+    header = f"الحالة: {C.STATUS_AR.get(p.status, p.status)} | المعلن <code>{p.owner_id}</code> | 📞 {contact_html(p.contact)}"
     await send_property(bot, message.chat.id, p, office, reply_markup=_prop_admin_kb(p), header=header)
 
 

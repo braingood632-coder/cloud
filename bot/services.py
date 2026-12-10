@@ -11,7 +11,7 @@ from . import constants as C
 from .config import config
 from .db import BuyerRequest, Match, Office, Property, SearchLog, Session, User
 from .keyboards import property_buttons, review_kb
-from .utils import fmt_num, fmt_price, fmt_range, h, norm_text
+from .utils import contact_html, fmt_num, fmt_price, fmt_range, h, norm_text
 
 log = logging.getLogger(__name__)
 
@@ -36,10 +36,14 @@ def property_text(p: Property, office: Office | None = None, with_contact: bool 
     lines = [
         title,
         "",
-        f"📍 {h(p.city)} - {h(p.district)}",
-        f"📐 المساحة: {fmt_num(p.area)} م²",
-        f"💰 السعر: {fmt_price(p.price)}" + (" (سنوي)" if p.deal == "rent" else ""),
+        f"📍 {h(p.city)}" + (f" - {h(p.district)}" if p.district else ""),
     ]
+    if p.area:
+        lines.append(f"📐 المساحة: {fmt_num(p.area)} م²")
+    if p.price:
+        lines.append(f"💰 السعر: {fmt_price(p.price)}" + (" (سنوي)" if p.deal == "rent" else ""))
+    else:
+        lines.append("💰 السعر: على السوم")
     if p.rooms:
         lines.append(f"🛏 الغرف: {p.rooms}")
     if p.facade:
@@ -52,7 +56,7 @@ def property_text(p: Property, office: Office | None = None, with_contact: bool 
     if p.ad_license:
         lines.append(f"🪪 رقم ترخيص الإعلان: {h(p.ad_license)}")
     if with_contact:
-        lines.append(f"📞 التواصل: {h(p.contact)}")
+        lines.append(f"📞 التواصل: {contact_html(p.contact)}")
     lines.append(f"\n🔖 رقم الإعلان: {p.id}")
     if for_group and config.bot_username:
         lines.append(f'👈 <a href="{deep_link(f"p_{p.id}")}">التفاصيل والتواصل عبر البوت</a>')
@@ -121,7 +125,7 @@ async def send_for_review(bot: Bot, p: Property) -> None:
     header = "🆕 <b>عقار جديد بانتظار المراجعة</b>\n" + who
     if p.duplicate_of:
         header += f"\n⚠️ <b>يحتمل أنه مكرر للإعلان رقم {p.duplicate_of}</b>"
-    header += f"\n📞 {h(p.contact)}"
+    header += f"\n📞 {contact_html(p.contact)}"
     targets = [config.review_chat_id] if config.review_chat_id else list(config.admin_ids)
     for chat in targets:
         try:
@@ -256,13 +260,14 @@ def request_matches(r: BuyerRequest, p: Property) -> bool:
         a, b = norm_text(r.district), norm_text(p.district)
         if a not in b and b not in a:
             return False
-    if r.min_price and p.price < r.min_price:
+    # السعر أو المساحة الغير محددة ما تستبعد العقار
+    if p.price and r.min_price and p.price < r.min_price:
         return False
-    if r.max_price and p.price > r.max_price:
+    if p.price and r.max_price and p.price > r.max_price:
         return False
-    if r.min_area and p.area < r.min_area:
+    if p.area and r.min_area and p.area < r.min_area:
         return False
-    if r.max_area and p.area > r.max_area:
+    if p.area and r.max_area and p.area > r.max_area:
         return False
     if r.min_rooms and (p.rooms or 0) < r.min_rooms:
         return False

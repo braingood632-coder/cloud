@@ -87,7 +87,7 @@ def norm_text(s: str | None) -> str:
 
 
 def fingerprint(deal, city, district, ptype, area, price) -> str:
-    raw = f"{deal}|{norm_text(city)}|{norm_text(district)}|{ptype}|{int(area)}|{int(price)}"
+    raw = f"{deal}|{norm_text(city)}|{norm_text(district)}|{ptype}|{int(area or 0)}|{int(price or 0)}"
     return hashlib.sha1(raw.encode()).hexdigest()
 
 
@@ -113,6 +113,14 @@ def parse_location_link(text: str) -> tuple[float, float] | None:
     if m:
         return float(m.group(1)), float(m.group(2))
     return None
+
+
+def contact_html(contact: str | None) -> str:
+    """رقم جوال، أو يوزر، أو tg:<id> لما يتخطى المعلن رقم التواصل"""
+    c = contact or ""
+    if c.startswith("tg:"):
+        return f'<a href="tg://user?id={c[3:]}">راسل المعلن في تيليجرام</a>'
+    return escape(c)
 
 
 def h(s) -> str:

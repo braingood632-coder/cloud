@@ -3,7 +3,7 @@ import asyncio, os, sys, itertools
 if os.path.exists("/tmp/realestate_sim.db"): os.remove("/tmp/realestate_sim.db")
 os.environ.update(BOT_TOKEN="1:TEST", ADMIN_IDS="999", GROUP_CHAT_ID="-100500",
                   DATABASE_URL="sqlite+aiosqlite:////tmp/realestate_sim.db", PUBLISH_INTERVAL_SECONDS="0",
-                  MONETIZATION_ENABLED="true")
+                  MONETIZATION_ENABLED="true", REQUIRE_AD_LICENSE="true")
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from datetime import datetime
 from aiogram import Bot
@@ -83,7 +83,7 @@ async def main():
              msg_update(SELLER, photo=[{"file_id": "PH1", "file_unique_id": "U1", "width": 1, "height": 1}]),
              msg_update(SELLER, photo=[{"file_id": "PH2", "file_unique_id": "U2", "width": 1, "height": 1}]),
              msg_update(SELLER, "✅ تم"), msg_update(SELLER, location={"latitude": 24.8, "longitude": 46.6}),
-             msg_update(SELLER, "0501234567"), msg_update(SELLER, "⏭ تخطي"), cb_update(SELLER, "asub:yes")]
+             msg_update(SELLER, "0501234567"), msg_update(SELLER, "7100099999"), cb_update(SELLER, "asub:yes")]
     for u in steps:
         await feed(u)
     print("SELLER:", texts(sent_to(SELLER))[-1][:80].replace("\n"," | "))
@@ -138,6 +138,24 @@ async def main():
     await feed(cb_update(ADMIN, "uban:20"))
     n = len(log); await feed(msg_update(BUYER, "🔎 ابحث عن عقار"))
     print("BANNED reply:", texts(sent_to(BUYER, n)))
+
+    # إعلان بتخطي كل شيء اختياري (الحي، المساحة، السعر، الغرف، الواجهة، الوصف، الصور، الموقع، التواصل) مع ترخيص إلزامي
+    S2 = 30
+    for u in [msg_update(S2, "🏠 أضف عقارك"), cb_update(S2, "ad:rent"), cb_update(S2, "ac:1"),
+              msg_update(S2, "⏭ تخطي"), cb_update(S2, "at:1"), msg_update(S2, "⏭ تخطي"),
+              msg_update(S2, "⏭ تخطي"), msg_update(S2, "⏭ تخطي"), cb_update(S2, "fac:skip"),
+              msg_update(S2, "⏭ تخطي"), msg_update(S2, "⏭ تخطي"), msg_update(S2, "⏭ تخطي"),
+              msg_update(S2, "⏭ تخطي"), msg_update(S2, "⏭ تخطي")]:
+        await feed(u)
+    print("LICENSE skip blocked:", texts(sent_to(S2))[-1][:40])
+    await feed(msg_update(S2, "7200012345")); await feed(cb_update(S2, "asub:yes"))
+    async with Session() as s:
+        p3 = (await s.execute(select(Property).where(Property.owner_id == S2))).scalar_one()
+    print("SKIPPED PROP:", p3.status, repr(p3.district), p3.area, p3.price, p3.rooms, p3.photos, p3.contact, p3.ad_license)
+    await feed(cb_update(ADMIN, f"ap:{p3.id}"))
+    task = asyncio.create_task(services.publish_loop(bot)); await asyncio.sleep(0.5); task.cancel()
+    print("GROUP post 2:", texts(sent_to(-100500))[-1][:120].replace("\n"," | "))
+    await feed(cb_update(BUYER, f"pc:{p3.id}"))
 
     print("\n" + (await services.stats_text())[:600])
     errs = [m for m in log if False]

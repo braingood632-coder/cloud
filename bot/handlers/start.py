@@ -8,7 +8,7 @@ from ..config import config
 from ..db import Office, Property, Session
 from ..keyboards import main_menu
 from ..services import get_office, send_property
-from ..utils import h
+from ..utils import contact_html, h
 from .offices import send_office
 
 router = Router()
@@ -85,7 +85,7 @@ async def show_contact(cb: CallbackQuery):
         await cb.answer("الإعلان غير متاح حالياً", show_alert=True)
         return
     await cb.message.answer(
-        f"📞 التواصل لإعلان رقم {p.id}:\n<b>{h(p.contact)}</b>\n\n"
+        f"📞 التواصل لإعلان رقم {p.id}:\n<b>{contact_html(p.contact)}</b>\n\n"
         "⚠️ نصيحة: لا تحول أي مبلغ قبل معاينة العقار والتأكد من الصك."
     )
     await cb.answer()

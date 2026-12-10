@@ -52,8 +52,8 @@ class Property(Base):
     city: Mapped[str] = mapped_column(String(64), index=True)
     district: Mapped[str] = mapped_column(String(120), index=True)
     ptype: Mapped[str] = mapped_column(String(32), index=True)
-    area: Mapped[float] = mapped_column(Float)
-    price: Mapped[float] = mapped_column(Float)
+    area: Mapped[float | None] = mapped_column(Float)
+    price: Mapped[float | None] = mapped_column(Float)  # None = على السوم
     rooms: Mapped[int | None] = mapped_column(Integer)
     facade: Mapped[str | None] = mapped_column(String(64))
     description: Mapped[str | None] = mapped_column(Text)
@@ -141,3 +141,8 @@ Session = async_sessionmaker(engine, expire_on_commit=False, class_=AsyncSession
 async def init_db() -> None:
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
+        if conn.dialect.name == "postgresql":
+            # ترقية الجداول القديمة: المساحة والسعر صارت اختيارية
+            from sqlalchemy import text
+            await conn.execute(text("ALTER TABLE properties ALTER COLUMN area DROP NOT NULL"))
+            await conn.execute(text("ALTER TABLE properties ALTER COLUMN price DROP NOT NULL"))
