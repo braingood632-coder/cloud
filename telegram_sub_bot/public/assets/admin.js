@@ -12,6 +12,7 @@ const PAGES = [
   ["overview", "نظرة عامة", "📊"],
   ["accounts", "الحسابات", "🔐"],
   ["link", "ربط قروب", "🔗"],
+  ["plans", "الباقات", "📦"],
   ["codes", "أكواد الاشتراك", "🎟️"],
   ["owners", "أصحاب القروبات", "👑"],
   ["groups", "كل القروبات", "👥"],
@@ -87,11 +88,11 @@ function render() {
   if (state.loaded < 4) return;
   // لا نعيد رسم صفحات النماذج أثناء الكتابة فيها
   if ((page() === "accounts" && $("#newUserForm")) || (page() === "link" && $("#linkPanel")) || (page() === "codes" && $("#giftForm"))
-    || (page() === "groups" && ($("#priceForm") || $("#durForm")))) {
+    || (page() === "groups" && $("#durForm")) || (page() === "plans" && $("#plansForm"))) {
     if (page() === "link") checkLinked();
     return;
   }
-  ({ overview, accounts, link, codes, owners, groups, subs, payouts })[page()]();
+  ({ overview, accounts, link, plans, codes, owners, groups, subs, payouts })[page()]();
 }
 
 // ---------------------------------------------------------------------------
@@ -446,6 +447,7 @@ function checkLinked() {
   if (fresh) {
     toast(`✅ تم ربط القروب «${fresh.title || ""}» بنجاح`);
     pendingLink = null;
+    lastLinked = fresh;
     link();
   }
 }
@@ -466,11 +468,12 @@ function link() {
           <option value="">— اختر الحساب —</option>
           ${owners.map((o) => `<option value="${esc(o.id)}" ${pendingLink?.ownerUid === o.id ? "selected" : ""}>${esc(o.name)} — ${esc(loginName(o))}</option>`).join("")}
         </select></div>
-        <div style="flex-basis:100%">${planEditor("lp", effectivePlans(null))}</div>
         <div style="flex-basis:100%">${durationPicker("lk")}</div>
         <button class="btn btn-primary" type="submit">🔗 إنشاء كود ربط</button>
       </form>
-      <p class="muted" style="margin-top:6px">الباقات تنحفظ مع الكود وتصير باقات القروب بعد الربط، وتقدر تعدّلها بعدين من «كل القروبات».</p>
+      <p class="muted" style="margin-top:6px">بعد الربط اضبط باقات القروب وأسعارها من صفحة «📦 الباقات» في أي وقت، بدون ما تعيد الربط.</p>
+      ${lastLinked ? `<div class="alert alert-ok" style="margin-top:10px">✅ تم ربط القروب «${esc(lastLinked.title || "")}».
+        <a class="btn btn-primary btn-sm" href="#plans" data-plans-for="${esc(lastLinked.id)}" style="margin-inline-start:8px">📦 اضبط باقاته الحين</a></div>` : ""}
       ${pendingLink ? `<div class="link-box">
         <div class="panel-head"><h2>كود الربط لحساب «${esc(owner?.name || "")}» — مدة التفعيل: ${esc(durationLabel(pendingLink.durationMinutes || 0))}</h2><span class="muted" id="countdown"></span></div>
         <div style="display:flex;gap:12px;align-items:center;flex-wrap:wrap"><span class="code ltr" id="linkCmd" dir="ltr" title="اضغط للنسخ" style="user-select:all;cursor:pointer">/link ${pendingLink.code}</span>
@@ -488,14 +491,12 @@ function link() {
     e.preventDefault();
     const ownerUid = $("#linkOwner").value;
     if (!ownerUid) return toast("اختر حساب صاحب القروب");
-    const plans = readPlans("lp");
-    if (plans === null) return;
     const durationMinutes = chipValue("lk_dur");
     const warnDays = chipValue("lk_warn");
     for (let i = 0; i < 3; i++) {
       const code = newLinkCode();
       try {
-        await setDoc(doc(db, "linkCodes", code), { ownerUid, createdAt: serverTimestamp(), durationMinutes, warnDays, plans });
+        await setDoc(doc(db, "linkCodes", code), { ownerUid, createdAt: serverTimestamp(), durationMinutes, warnDays });
         pendingLink = { code, ownerUid, durationMinutes, createdAt: Date.now(), knownGroups: new Set(state.groups.filter((g) => g.ownerUid === ownerUid).map((g) => g.id)) };
         link();
         return;
@@ -504,7 +505,7 @@ function link() {
   });
   const copyCmd = () => navigator.clipboard?.writeText(`/link ${pendingLink.code}`).then(() => toast("تم نسخ الأمر: /link " + pendingLink.code));
   $("#copyCode")?.addEventListener("click", copyCmd);
-  bindPlanEditor("lp");
+  $$("[data-plans-for]").forEach((a) => a.addEventListener("click", () => { plansFor = a.dataset.plansFor; lastLinked = null; }));
   $("#linkCmd")?.addEventListener("click", copyCmd);
 
   clearInterval(linkTimer);
@@ -608,13 +609,62 @@ $("#payoutForm").addEventListener("submit", async (e) => {
   } catch (err) { onErr(err); }
 });
 
-let priceEditFor = null; // معرّف القروب الذي تُعدَّل أسعاره
 let durEditFor = null;   // معرّف القروب الذي تُعدَّل مدة ربطه
+let plansFor = null;     // القروب المختار في صفحة الباقات
+let lastLinked = null;   // آخر قروب انربط (لزر «اضبط باقاته»)
+
+// ---------------------------------------------------------------------------
+// صفحة الباقات: اختر القروب وعدّل باقاته (العدد، النوع: بالمدة أو بعدد الإعلانات، السعر) بدون إعادة ربط
+// ---------------------------------------------------------------------------
+function plans() {
+  const ownerName = (uid) => state.owners.find((o) => o.id === uid)?.name || "-";
+  const list = [...state.groups].sort((a, b) => String(a.title || "").localeCompare(String(b.title || ""), "ar"));
+  if (!list.length) {
+    $("#main").innerHTML = `${head("الباقات", "")}<div class="panel"><p class="empty">ما فيه قروبات مربوطة. اربط قروب أول من صفحة «🔗 ربط قروب».</p></div>`;
+    return;
+  }
+  if (!list.some((g) => g.id === plansFor)) plansFor = list[0].id;
+  const g = list.find((x) => x.id === plansFor);
+  $("#main").innerHTML = `
+    ${head("الباقات", "اختر القروب وعدّل باقاته: عددها ونوعها (بالمدة أو بعدد الإعلانات) وأسعارها. ما يحتاج تعيد ربط البوت.")}
+    <div class="panel" id="plansPanel">
+      <div class="field" style="max-width:420px"><label for="plansGroup">القروب</label><select id="plansGroup">
+        ${list.map((x) => `<option value="${esc(x.id)}" ${x.id === plansFor ? "selected" : ""}>${esc(x.title || x.id)} — ${esc(ownerName(x.ownerUid))}${x.active === false ? " (البوت خارج القروب)" : ""}</option>`).join("")}
+      </select></div>
+      <form id="plansForm">
+        ${planEditor("pp", effectivePlans(g))}
+        <div style="display:flex;gap:10px;margin-top:14px"><button class="btn btn-primary" type="submit">💾 حفظ الباقات</button>
+        <button class="btn btn-outline" type="button" id="plansReset">تراجع عن التعديل</button></div>
+      </form>
+      <p class="muted" style="margin-top:6px">التعديل يطلع للأعضاء في البوت والتذكير خلال دقيقة، والاشتراكات السابقة ما تتغير.<br/>
+        <b>باقة بعدد الإعلانات:</b> كل رسالة من المشترك تنحسب إعلان (الألبوم إعلان واحد)، ولما يخلص رصيده لازم يشترك من جديد.</p>
+    </div>
+    <div class="panel"><div class="panel-head"><h2>باقات كل القروبات</h2></div><div class="table-wrap"><table>
+      <thead><tr><th>القروب</th><th>صاحبه</th><th>الباقات</th><th></th></tr></thead>
+      <tbody>${list.map((x) => `<tr${x.id === plansFor ? ' class="row-selected"' : ""}><td><b>${esc(x.title || "")}</b></td><td>${esc(ownerName(x.ownerUid))}</td>
+        <td>${plansText(x)}</td><td><button class="btn btn-outline btn-sm" data-pick="${esc(x.id)}">تعديل</button></td></tr>`).join("")}</tbody>
+    </table></div></div>`;
+  $("#plansGroup").addEventListener("change", (e) => { plansFor = e.target.value; plans(); });
+  $$("[data-pick]").forEach((b) => b.addEventListener("click", () => { plansFor = b.dataset.pick; plans(); window.scrollTo(0, 0); }));
+  $("#plansReset").addEventListener("click", () => plans());
+  bindPlanEditor("pp");
+  $("#plansForm").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const list2 = readPlans("pp");
+    if (list2 === null) return;
+    try {
+      await updateDoc(doc(db, "groups", plansFor), { plans: list2 });
+      toast(`تم حفظ باقات «${g.title || ""}» ✅`);
+      const local = state.groups.find((x) => x.id === plansFor);
+      if (local) local.plans = list2;
+      plans();
+    } catch (err) { onErr(err); }
+  });
+}
 
 function groups() {
   const ownerName = (uid) => state.owners.find((o) => o.id === uid)?.name || "-";
   const now = new Date();
-  const editing = priceEditFor && state.groups.find((g) => g.id === priceEditFor);
   const durGroup = durEditFor && state.groups.find((g) => g.id === durEditFor);
   $("#main").innerHTML = `
     ${head("كل القروبات", `${state.groups.length} قروب`)}
@@ -625,13 +675,6 @@ function groups() {
         <div style="display:flex;gap:10px;margin-top:14px"><button class="btn btn-primary" type="submit">حفظ</button>
         <button class="btn btn-outline" type="button" id="durCancel">إلغاء</button></div>
       </form></div>` : ""}
-    ${editing ? `<div class="panel" id="pricePanel"><div class="panel-head"><h2>📦 باقات القروب — ${esc(editing.title || "")}</h2></div>
-      <form id="priceForm">
-        ${planEditor("gp", effectivePlans(editing))}
-        <div style="display:flex;gap:10px;margin-top:14px"><button class="btn btn-primary" type="submit">حفظ الباقات</button>
-        <button class="btn btn-outline" type="button" id="priceCancel">إلغاء</button></div>
-      </form>
-      <p class="muted" style="margin-top:6px">التعديل يطلع للأعضاء في البوت خلال دقيقة، والاشتراكات السابقة ما تتغير.</p></div>` : ""}
     <div class="panel"><div class="table-wrap"><table>
       <thead><tr><th>القروب</th><th>صاحبه</th><th>الحالة</th><th>البوت</th><th>مدة الربط</th><th>الباقات</th><th>الأعضاء</th><th>مشترك نشط</th><th>رسائل محذوفة</th><th>التذكير</th><th>تاريخ الربط</th><th></th></tr></thead>
       <tbody>${state.groups.map((g) => {
@@ -649,8 +692,8 @@ function groups() {
           <td><button class="btn btn-danger btn-sm" data-unlink="${esc(g.id)}">فك الربط</button></td></tr>`;
       }).join("") || '<tr><td colspan="12" class="empty">لا توجد قروبات</td></tr>'}</tbody>
     </table></div></div>`;
-  $$("[data-prices]").forEach((b) => b.addEventListener("click", () => { priceEditFor = b.dataset.prices; durEditFor = null; groups(); window.scrollTo(0, 0); }));
-  $$("[data-dur]").forEach((b) => b.addEventListener("click", () => { durEditFor = b.dataset.dur; priceEditFor = null; groups(); window.scrollTo(0, 0); }));
+  $$("[data-prices]").forEach((b) => b.addEventListener("click", () => { plansFor = b.dataset.prices; location.hash = "plans"; }));
+  $$("[data-dur]").forEach((b) => b.addEventListener("click", () => { durEditFor = b.dataset.dur; groups(); window.scrollTo(0, 0); }));
   $("#durCancel")?.addEventListener("click", () => { durEditFor = null; groups(); });
   $("#durForm")?.addEventListener("submit", async (e) => {
     e.preventDefault();
@@ -671,19 +714,6 @@ function groups() {
       await updateDoc(doc(db, "groups", durEditFor), update);
       toast("تم حفظ مدة الربط ✅");
       durEditFor = null;
-      groups();
-    } catch (err) { onErr(err); }
-  });
-  $("#priceCancel")?.addEventListener("click", () => { priceEditFor = null; groups(); });
-  bindPlanEditor("gp");
-  $("#priceForm")?.addEventListener("submit", async (e) => {
-    e.preventDefault();
-    const plans = readPlans("gp");
-    if (plans === null) return;
-    try {
-      await updateDoc(doc(db, "groups", priceEditFor), { plans });
-      toast("تم حفظ باقات القروب ✅");
-      priceEditFor = null;
       groups();
     } catch (err) { onErr(err); }
   });
