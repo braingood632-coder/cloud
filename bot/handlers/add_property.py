@@ -12,7 +12,7 @@ from ..config import config
 from ..db import Office, Property, Session
 from ..filters import SKIP, TEXT_INPUT
 from ..keyboards import (
-    cancel_kb, city_kb, contact_kb, deal_kb, facade_kb, location_kb, main_menu, photos_kb, ptype_kb,
+    ask_skip, skip_inline, cancel_kb, city_kb, contact_kb, deal_kb, facade_kb, location_kb, main_menu, photos_kb, ptype_kb,
     remove_kb,
 )
 from ..services import find_duplicate, now, property_text, send_for_review
@@ -52,7 +52,7 @@ async def start_add(message: Message, state: FSMContext):
         await message.answer("عندك إعلانات كثيرة قيد المراجعة، انتظر اعتمادها أول 🙏")
         return
     await state.set_state(Add.deal)
-    await message.answer("🏠 <b>إضافة عقار جديد</b>\n\nتقدر تلغي بأي وقت بـ /cancel", reply_markup=cancel_kb())
+    await message.answer("🏠 <b>إضافة عقار جديد</b>\n\nتقدر تلغي بأي وقت بـ /cancel", reply_markup=cancel_kb(skip=True))
     await message.answer("العقار للبيع ولا للإيجار؟", reply_markup=deal_kb("ad"))
 
 
@@ -76,7 +76,7 @@ async def got_city(cb: CallbackQuery, state: FSMContext):
         await state.update_data(city=city)
         await state.set_state(Add.district)
         await cb.message.edit_text(f"✔️ {city}")
-        await cb.message.answer("🏘 اكتب اسم الحي (مثال: النرجس) أو اضغط تخطي:", reply_markup=cancel_kb(skip=True))
+        await ask_skip(cb.message, "🏘 اكتب اسم الحي (مثال: النرجس) أو اضغط تخطي:")
     await cb.answer()
 
 
@@ -84,7 +84,7 @@ async def got_city(cb: CallbackQuery, state: FSMContext):
 async def got_city_other(message: Message, state: FSMContext):
     await state.update_data(city=message.text.strip()[:60])
     await state.set_state(Add.district)
-    await message.answer("🏘 اكتب اسم الحي أو اضغط تخطي:", reply_markup=cancel_kb(skip=True))
+    await ask_skip(message, "🏘 اكتب اسم الحي أو اضغط تخطي:")
 
 
 @router.message(Add.district, SKIP)
@@ -101,7 +101,7 @@ async def got_ptype(cb: CallbackQuery, state: FSMContext):
     await state.update_data(ptype=ptype)
     await state.set_state(Add.area)
     await cb.message.edit_text(f"✔️ {ptype}")
-    await cb.message.answer("📐 اكتب المساحة بالمتر المربع (مثال: 375) أو اضغط تخطي:", reply_markup=cancel_kb(skip=True))
+    await ask_skip(cb.message, "📐 اكتب المساحة بالمتر المربع (مثال: 375) أو اضغط تخطي:")
     await cb.answer()
 
 
@@ -125,8 +125,7 @@ async def ask_price(message: Message, state: FSMContext):
     await state.set_state(Add.price)
     data = await state.get_data()
     hint = " (الإيجار السنوي)" if data["deal"] == "rent" else ""
-    await message.answer(f"💰 اكتب السعر{hint}\nمثال: 950 ألف ، 1.2 مليون ، 45000\nأو اضغط تخطي ويظهر «على السوم»",
-                         reply_markup=cancel_kb(skip=True))
+    await ask_skip(message, f"💰 اكتب السعر{hint}\nمثال: 950 ألف ، 1.2 مليون ، 45000\nأو اضغط تخطي ويظهر «على السوم»")
 
 
 @router.message(Add.price, SKIP)
@@ -152,7 +151,7 @@ async def after_price(message: Message, state: FSMContext):
         await ask_facade(message, state)
     else:
         await state.set_state(Add.rooms)
-        await message.answer("🛏 كم عدد الغرف؟ أو اضغط تخطي", reply_markup=cancel_kb(skip=True))
+        await ask_skip(message, "🛏 كم عدد الغرف؟ أو اضغط تخطي")
 
 
 @router.message(Add.rooms, SKIP)
@@ -182,10 +181,7 @@ async def got_facade(cb: CallbackQuery, state: FSMContext):
     await state.update_data(facade=None if v == "skip" else C.FACADES[int(v)])
     await state.set_state(Add.desc)
     await cb.message.edit_text("✔️ تم")
-    await cb.message.answer(
-        "📝 اكتب المواصفات باختصار\n(مثال: مدخلين، مطبخ راكب، شارع 20، قريبة من الخدمات، عمر العقار 3 سنوات)",
-        reply_markup=cancel_kb(skip=True),
-    )
+    await ask_skip(cb.message, "📝 اكتب المواصفات باختصار\n(مثال: مدخلين، مطبخ راكب، شارع 20، قريبة من الخدمات، عمر العقار 3 سنوات)")
     await cb.answer()
 
 
@@ -208,6 +204,7 @@ async def ask_photos(message: Message, state: FSMContext):
         f"📸 أرسل صور العقار (حتى {C.MAX_PHOTOS} صور)، وبعد ما تخلص اضغط «{C.BTN_DONE}».\nأو اضغط «{C.BTN_SKIP}» إذا ما عندك صور.",
         reply_markup=photos_kb(),
     )
+    await message.answer("أو اضغط 👇", reply_markup=skip_inline())
 
 
 @router.message(Add.photos, F.photo)
@@ -236,6 +233,7 @@ async def photos_done(message: Message, state: FSMContext):
         f"✔️ {len(data.get('photos', []))} صور\n\n📍 أرسل موقع العقار: من 📎 ← الموقع، أو الصق رابط قوقل ماب، أو اضغط تخطي.",
         reply_markup=location_kb(),
     )
+    await message.answer("أو اضغط 👇", reply_markup=skip_inline())
 
 
 @router.message(Add.photos, F.document)
@@ -276,6 +274,7 @@ async def ask_contact(message: Message, state: FSMContext):
         "أو اضغط تخطي ويتواصلون معك على تيليجرام",
         reply_markup=contact_kb(skip=True),
     )
+    await message.answer("أو اضغط 👇", reply_markup=skip_inline())
 
 
 @router.message(Add.contact, SKIP)
@@ -307,7 +306,7 @@ async def ask_license(message: Message, state: FSMContext):
     if config.require_ad_license:
         await message.answer("🪪 اكتب رقم ترخيص الإعلان العقاري (من الهيئة العامة للعقار):", reply_markup=cancel_kb())
     else:
-        await message.answer("🪪 رقم ترخيص الإعلان العقاري إن وجد (أو اضغط تخطي):", reply_markup=cancel_kb(skip=True))
+        await ask_skip(message, "🪪 رقم ترخيص الإعلان العقاري إن وجد (أو اضغط تخطي):", set_kb=cancel_kb(skip=True))
 
 
 @router.message(Add.license, SKIP)
@@ -391,4 +390,7 @@ async def submit(cb: CallbackQuery, state: FSMContext, bot: Bot):
 
 @router.message(StateFilter(Add), ~F.text.in_(C.MENU_BUTTONS))
 async def fallback(message: Message):
+    if message.text == C.BTN_SKIP:
+        await message.answer("هذي الخطوة ما فيها تخطي، لازم تعبيها 🙏")
+        return
     await message.answer("استخدم الأزرار أو اكتب المطلوب، وللإلغاء /cancel")

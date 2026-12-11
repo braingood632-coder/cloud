@@ -8,7 +8,7 @@ from sqlalchemy import func, select
 from .. import constants as C
 from ..db import Office, Property, SearchLog, Session
 from ..filters import SKIP, TEXT_INPUT
-from ..keyboards import cancel_kb, city_kb, deal_kb, main_menu, ptype_kb
+from ..keyboards import ask_skip, cancel_kb, city_kb, deal_kb, main_menu, ptype_kb
 from ..services import property_filter, send_property
 from ..utils import fmt_range, h, parse_range
 
@@ -28,7 +28,7 @@ class Search(StatesGroup):
 async def start_search(message: Message, state: FSMContext):
     await state.clear()
     await state.set_state(Search.deal)
-    await message.answer("🔎 <b>البحث عن عقار</b>", reply_markup=cancel_kb())
+    await message.answer("🔎 <b>البحث عن عقار</b>", reply_markup=cancel_kb(skip=True))
     await message.answer("تبي شراء ولا إيجار؟", reply_markup=deal_kb("sd"))
 
 
@@ -57,10 +57,7 @@ async def s_ptype(cb: CallbackQuery, state: FSMContext):
     await state.update_data(ptype=ptype)
     await state.set_state(Search.price)
     await cb.message.edit_text(f"✔️ {ptype or 'أي نوع'}")
-    await cb.message.answer(
-        "💰 اكتب نطاق السعر\nمثال: <code>800 ألف - مليون</code> أو <code>حتى 900 ألف</code>\nأو اضغط تخطي",
-        reply_markup=cancel_kb(skip=True),
-    )
+    await ask_skip(cb.message, "💰 اكتب نطاق السعر\nمثال: <code>800 ألف - مليون</code> أو <code>حتى 900 ألف</code>\nأو اضغط تخطي")
     await cb.answer()
 
 
@@ -82,10 +79,7 @@ async def s_price(message: Message, state: FSMContext):
 
 async def ask_area(message: Message, state: FSMContext):
     await state.set_state(Search.area)
-    await message.answer(
-        "📐 المساحة؟\nمثال: <code>300+</code> (300 فأكثر) أو <code>400-500</code>\nأو اضغط تخطي",
-        reply_markup=cancel_kb(skip=True),
-    )
+    await ask_skip(message, "📐 المساحة؟\nمثال: <code>300+</code> (300 فأكثر) أو <code>400-500</code>\nأو اضغط تخطي")
 
 
 @router.message(Search.area, SKIP)
@@ -172,3 +166,11 @@ async def more(cb: CallbackQuery, state: FSMContext, bot: Bot):
     await cb.message.edit_reply_markup(reply_markup=None)
     await cb.answer()
     await send_page(cb.message.chat.id, bot, filters, offset, total, state)
+
+
+@router.message(StateFilter(Search), ~F.text.in_(C.MENU_BUTTONS))
+async def fallback(message: Message):
+    if message.text == C.BTN_SKIP:
+        await message.answer("اختر من الأزرار فوق 👆")
+        return
+    await message.answer("استخدم الأزرار أو اكتب المطلوب، وللإلغاء /cancel")
