@@ -35,6 +35,7 @@ async def on_startup(bot: Bot) -> list[asyncio.Task]:
     log.info("Bot @%s started. admins=%s group=%s", me.username, config.admin_ids, config.group_chat_id)
     await bot.set_my_commands([
         BotCommand(command="start", description="القائمة الرئيسية"),
+        BotCommand(command="skip", description="تخطي الخطوة الحالية"),
         BotCommand(command="cancel", description="إلغاء العملية الحالية"),
     ])
     return [asyncio.create_task(publish_loop(bot)), asyncio.create_task(expiry_loop(bot))]

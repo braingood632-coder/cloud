@@ -59,6 +59,19 @@ async def cancel(message: Message, state: FSMContext):
     await message.answer("تم الإلغاء ✅", reply_markup=main_menu(message.from_user.id))
 
 
+@router.message(Command("skip"))
+async def cmd_skip(message: Message, state: FSMContext, bot: Bot, dispatcher):
+    """/skip من قائمة Menu = نفس ضغط «⏭ تخطي»"""
+    import asyncio
+    from aiogram.types import Update
+    if await state.get_state() is None:
+        await message.answer("ما فيه خطوة حالية تتخطاها.", reply_markup=main_menu(message.from_user.id))
+        return
+    msg = message.model_copy(update={"text": C.BTN_SKIP, "entities": None}).as_(bot)
+    # بعد ما يخلص هذا الطلب (عشان قفل المستخدم)
+    asyncio.create_task(dispatcher.feed_update(bot, Update(update_id=0, message=msg)))
+
+
 @router.message(Command("menu"))
 async def menu(message: Message, state: FSMContext):
     await state.clear()

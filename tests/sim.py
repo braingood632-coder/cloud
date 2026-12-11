@@ -157,6 +157,16 @@ async def main():
     print("GROUP post 2:", texts(sent_to(-100500))[-1][:120].replace("\n"," | "))
     await feed(cb_update(BUYER, f"pc:{p3.id}"))
 
-    print("\n" + (await services.stats_text())[:600])
+    # التخطي من قائمة Menu (/skip)
+    S3 = 40
+    for u in [msg_update(S3, "🏠 أضف عقارك"), cb_update(S3, "ad:sale"), cb_update(S3, "ac:0")]:
+        await feed(u)
+    await feed(msg_update(S3, "/skip")); await asyncio.sleep(0.05)
+    await feed(cb_update(S3, "at:0"))
+    await feed(msg_update(S3, "/skip")); await asyncio.sleep(0.05)
+    await feed(msg_update(S3, "/skip")); await asyncio.sleep(0.05)
+    print("S3 after /skip x3:", texts(sent_to(S3))[-1][:50].replace("\n"," "))
+    print("COMMANDS:", [c.command for m in log if isinstance(m, SetMyCommands) for c in m.commands])
+    print("\n" + (await services.stats_text())[:200])
     errs = [m for m in log if False]
 asyncio.run(main())
