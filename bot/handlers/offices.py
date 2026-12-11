@@ -10,7 +10,7 @@ from .. import constants as C
 from ..config import config
 from ..db import Office, Property, Session
 from ..filters import SKIP, TEXT_INPUT
-from ..keyboards import ask_skip, cancel_kb, city_kb, contact_kb, grid, main_menu
+from ..keyboards import cancel_kb, city_kb, contact_kb, grid, main_menu
 from ..services import deep_link, send_property
 from ..utils import h, parse_phone
 
@@ -214,7 +214,7 @@ async def ask_license(message: Message, state: FSMContext):
 async def reg_license(message: Message, state: FSMContext):
     await state.update_data(license_no=message.text.strip()[:60])
     await state.set_state(Reg.bio)
-    await ask_skip(message, "📝 نبذة قصيرة (خدماتك، المناطق اللي تغطيها) أو تخطي:", set_kb=cancel_kb(skip=True))
+    await message.answer("📝 نبذة قصيرة (خدماتك، المناطق اللي تغطيها) أو تخطي:", reply_markup=cancel_kb(skip=True))
 
 
 @router.message(Reg.bio, SKIP)
@@ -244,7 +244,4 @@ async def reg_bio(message: Message, state: FSMContext, bot: Bot):
 
 @router.message(StateFilter(Reg), ~F.text.in_(C.MENU_BUTTONS))
 async def fallback(message: Message):
-    if message.text == C.BTN_SKIP:
-        await message.answer("هذي الخطوة ما فيها تخطي، لازم تعبيها 🙏")
-        return
     await message.answer("استخدم الأزرار أو اكتب المطلوب، وللإلغاء /cancel")

@@ -157,16 +157,6 @@ async def main():
     print("GROUP post 2:", texts(sent_to(-100500))[-1][:120].replace("\n"," | "))
     await feed(cb_update(BUYER, f"pc:{p3.id}"))
 
-    # نفس التخطي لكن بالزر اللي تحت الرسالة (inline)
-    S3 = 40
-    async def skip_btn(uid):
-        await feed(cb_update(uid, "skip")); await asyncio.sleep(0.05)
-    for u in [msg_update(S3, "🏠 أضف عقارك"), cb_update(S3, "ad:sale"), cb_update(S3, "ac:0")]:
-        await feed(u)
-    await skip_btn(S3)                         # الحي
-    await feed(cb_update(S3, "at:0"))          # فيلا
-    await skip_btn(S3); await skip_btn(S3)     # المساحة، السعر
-    print("S3 after 3 skips:", texts(sent_to(S3))[-1][:50].replace("\n"," "))
-    print("\n" + (await services.stats_text())[:200])
+    print("\n" + (await services.stats_text())[:600])
     errs = [m for m in log if False]
 asyncio.run(main())

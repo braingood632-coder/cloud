@@ -59,24 +59,6 @@ async def cancel(message: Message, state: FSMContext):
     await message.answer("تم الإلغاء ✅", reply_markup=main_menu(message.from_user.id))
 
 
-@router.callback_query(F.data == "skip")
-async def inline_skip(cb: CallbackQuery, state: FSMContext, bot: Bot, dispatcher):
-    """زر التخطي تحت الرسالة = نفس ضغط «⏭ تخطي» من لوحة الأزرار"""
-    import asyncio
-    from aiogram.types import Message as TMessage, Update
-    await cb.answer()
-    try:
-        await cb.message.edit_reply_markup(reply_markup=None)
-    except Exception:
-        pass
-    if await state.get_state() is None:
-        return
-    msg = TMessage(message_id=cb.message.message_id, date=cb.message.date, chat=cb.message.chat,
-                   from_user=cb.from_user, text=C.BTN_SKIP).as_(bot)
-    # بعد ما يخلص هذا الطلب (عشان قفل المستخدم)
-    asyncio.create_task(dispatcher.feed_update(bot, Update(update_id=0, message=msg)))
-
-
 @router.message(Command("menu"))
 async def menu(message: Message, state: FSMContext):
     await state.clear()

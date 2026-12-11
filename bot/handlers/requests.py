@@ -8,7 +8,7 @@ from sqlalchemy import func, select
 from .. import constants as C
 from ..db import BuyerRequest, Property, Session
 from ..filters import SKIP, TEXT_INPUT
-from ..keyboards import ask_skip, cancel_kb, city_kb, deal_kb, main_menu, ptype_kb
+from ..keyboards import cancel_kb, city_kb, deal_kb, main_menu, ptype_kb
 from ..services import property_filter, request_matches, request_summary, send_property
 from ..utils import parse_number, parse_range
 
@@ -43,7 +43,7 @@ async def start_req(message: Message, state: FSMContext):
     await state.set_state(Req.deal)
     await message.answer(
         "🔔 <b>سجّل طلبك العقاري</b>\nاكتب مواصفات العقار اللي تدور عليه، وأول ما ينزل عقار مطابق يوصلك تنبيه.",
-        reply_markup=cancel_kb(skip=True),
+        reply_markup=cancel_kb(),
     )
     await message.answer("تبي شراء ولا إيجار؟", reply_markup=deal_kb("rd"))
 
@@ -79,7 +79,7 @@ async def r_city_other(message: Message, state: FSMContext):
 
 async def ask_district(message: Message, state: FSMContext):
     await state.set_state(Req.district)
-    await ask_skip(message, "🏘 حي معين؟ اكتب اسمه (مثال: الملقا)، أو اضغط تخطي لكل الأحياء")
+    await message.answer("🏘 حي معين؟ اكتب اسمه (مثال: الملقا)، أو اضغط تخطي لكل الأحياء", reply_markup=cancel_kb(skip=True))
 
 
 @router.message(Req.district, SKIP)
@@ -103,7 +103,10 @@ async def r_ptype(cb: CallbackQuery, state: FSMContext):
     await state.update_data(ptype=ptype)
     await state.set_state(Req.price)
     await cb.message.edit_text(f"✔️ {ptype or 'أي نوع'}")
-    await ask_skip(cb.message, "💰 الميزانية؟ مثال: <code>حتى 900 ألف</code> أو <code>800 ألف - مليون</code>، أو تخطي")
+    await cb.message.answer(
+        "💰 الميزانية؟ مثال: <code>حتى 900 ألف</code> أو <code>800 ألف - مليون</code>، أو تخطي",
+        reply_markup=cancel_kb(skip=True),
+    )
     await cb.answer()
 
 
@@ -125,7 +128,7 @@ async def r_price(message: Message, state: FSMContext):
 
 async def ask_area(message: Message, state: FSMContext):
     await state.set_state(Req.area)
-    await ask_skip(message, "📐 المساحة؟ مثال: <code>400-500</code> أو <code>300+</code>، أو تخطي")
+    await message.answer("📐 المساحة؟ مثال: <code>400-500</code> أو <code>300+</code>، أو تخطي", reply_markup=cancel_kb(skip=True))
 
 
 @router.message(Req.area, SKIP)
@@ -150,7 +153,7 @@ async def after_area(message: Message, state: FSMContext, bot: Bot):
         await save_request(message, state, bot, None)
         return
     await state.set_state(Req.rooms)
-    await ask_skip(message, "🛏 أقل عدد غرف تبيه؟ (رقم) أو تخطي")
+    await message.answer("🛏 أقل عدد غرف تبيه؟ (رقم) أو تخطي", reply_markup=cancel_kb(skip=True))
 
 
 @router.message(Req.rooms, SKIP)
@@ -245,7 +248,4 @@ async def del_request(cb: CallbackQuery):
 
 @router.message(StateFilter(Req), ~F.text.in_(C.MENU_BUTTONS))
 async def fallback(message: Message):
-    if message.text == C.BTN_SKIP:
-        await message.answer("هذي الخطوة ما فيها تخطي، لازم تعبيها 🙏")
-        return
     await message.answer("استخدم الأزرار أو اكتب المطلوب، وللإلغاء /cancel")

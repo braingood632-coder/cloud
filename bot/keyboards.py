@@ -148,15 +148,3 @@ def admin_menu() -> InlineKeyboardMarkup:
 
 
 remove_kb = ReplyKeyboardRemove()
-
-
-def skip_inline() -> InlineKeyboardMarkup:
-    return InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text=C.BTN_SKIP, callback_data="skip")]])
-
-
-async def ask_skip(message, text: str, set_kb: ReplyKeyboardMarkup | None = None):
-    """سؤال يقبل التخطي: زر تخطي تحت الرسالة + في لوحة الأزرار"""
-    if set_kb is not None:
-        await message.answer(text, reply_markup=set_kb)
-        return await message.answer("أو اضغط 👇", reply_markup=skip_inline())
-    return await message.answer(text, reply_markup=skip_inline())
