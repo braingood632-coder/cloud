@@ -101,19 +101,34 @@ async def switch_section(message: Message, state: FSMContext):
     await message.answer(CHOOSER_TEXT, reply_markup=section_chooser())
 
 
+async def open_section(message: Message, uid: int, section: str):
+    await sections.set_section(uid, section)
+    if section == sections.CAR:
+        await message.answer(cars_welcome(), reply_markup=cars_menu(uid))
+    else:
+        await message.answer(welcome(), reply_markup=re_menu(uid))
+
+
 @router.callback_query(F.data.startswith("sec:"))
 async def choose_section(cb: CallbackQuery, state: FSMContext):
     await state.clear()
-    uid = cb.from_user.id
-    if cb.data == "sec:car":
-        await sections.set_section(uid, sections.CAR)
-        await cb.message.edit_text("✔️ 🚗 سيارات")
-        await cb.message.answer(cars_welcome(), reply_markup=cars_menu(uid))
-    else:
-        await sections.set_section(uid, sections.RE)
-        await cb.message.edit_text("✔️ 🏠 عقارات")
-        await cb.message.answer(welcome(), reply_markup=re_menu(uid))
+    car = cb.data == "sec:car"
+    await cb.message.edit_text("✔️ 🚗 سيارات" if car else "✔️ 🏠 عقارات")
+    await open_section(cb.message, cb.from_user.id, sections.CAR if car else sections.RE)
     await cb.answer()
+
+
+# من قائمة Menu: /cars و /realestate (يشتغلون حتى وسط أي عملية)
+@router.message(StateFilter("*"), Command("cars"))
+async def cmd_cars(message: Message, state: FSMContext):
+    await state.clear()
+    await open_section(message, message.from_user.id, sections.CAR)
+
+
+@router.message(StateFilter("*"), Command("realestate"))
+async def cmd_realestate(message: Message, state: FSMContext):
+    await state.clear()
+    await open_section(message, message.from_user.id, sections.RE)
 
 
 @router.message(Command("cancel"))

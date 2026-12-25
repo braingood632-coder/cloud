@@ -170,6 +170,7 @@ async def main():
 
     # ===================== قسم السيارات =====================
     CS, CB = 50, 60   # بايع سيارة، مشتري
+    from bot.sections import get as sections_get
     def kb_texts(m):
         rm = getattr(m, "reply_markup", None)
         if rm is None: return []
@@ -255,6 +256,12 @@ async def main():
     print("SWITCH to RE menu:", kb_texts(sent_to(CB)[-1])[:2])
     await feed(msg_update(CB, "❌ إلغاء"))
     print("CANCEL menu (re):", kb_texts(sent_to(CB)[-1])[:2])
+    # التحويل من قائمة Menu حتى وسط عملية
+    await feed(msg_update(CB, "🔎 ابحث عن عقار"))
+    await feed(msg_update(CB, "/cars"))
+    print("MENU /cars:", kb_texts(sent_to(CB)[-1])[:2], sections_get(CB))
+    await feed(msg_update(CB, "/realestate"))
+    print("MENU /realestate:", kb_texts(sent_to(CB)[-1])[:2], sections_get(CB))
     # إدارة سيارة برقمها والإحصائيات
     await feed(cb_update(ADMIN, "cadm:car")); n = len(log); await feed(msg_update(ADMIN, "1"))
     print("ADMIN car lookup:", [t[:40].replace("\n", " ") for t in texts(sent_to(ADMIN, n))])
