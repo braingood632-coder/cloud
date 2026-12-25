@@ -12,7 +12,7 @@ from aiogram.methods import *
 from aiogram.types import Update, User as TUser, Message as TMessage, Chat, MessageId
 from bot.main import build_dispatcher, on_startup
 from bot import services
-from bot.db import Session, Property
+from bot.db import Session, Property, Car, Showroom, CarRequest, UserSection
 from sqlalchemy import select
 
 log = []
@@ -167,6 +167,115 @@ async def main():
     await feed(msg_update(S3, "/skip")); await asyncio.sleep(0.05)
     print("S3 after /skip x3:", texts(sent_to(S3))[-1][:50].replace("\n"," "))
     print("COMMANDS:", [c.command for m in log if isinstance(m, SetMyCommands) for c in m.commands])
+
+    # ===================== قسم السيارات =====================
+    CS, CB = 50, 60   # بايع سيارة، مشتري
+    def kb_texts(m):
+        rm = getattr(m, "reply_markup", None)
+        if rm is None: return []
+        rows = getattr(rm, "keyboard", None) or getattr(rm, "inline_keyboard", None) or []
+        return [b.text for r in rows for b in r]
+    n = len(log); await feed(msg_update(CB, "/start"))
+    first = sent_to(CB, n)[-1]
+    print("CHOOSER:", first.text.replace("\n", " "), kb_texts(first))
+    await feed(cb_update(CB, "sec:car"))
+    print("CAR MENU:", kb_texts(sent_to(CB)[-1]))
+    # المشتري يسجل طلب: تويوتا كامري بالرياض 2018+ حتى 90 ألف أوتوماتيك
+    for u in [msg_update(CB, "🔔 سجّل طلب سيارة"), cb_update(CB, "crc:0"), cb_update(CB, "crm:0"),
+              msg_update(CB, "كامري"), msg_update(CB, "2018+"), msg_update(CB, "حتى 90 ألف"), cb_update(CB, "crt:0")]:
+        await feed(u)
+    print("CAR REQ:", texts(sent_to(CB))[-1][:120].replace("\n", " | "))
+    # البايع يسجل معرض ويعتمده المشرف
+    for u in [msg_update(CS, "/start"), cb_update(CS, "sec:car"), msg_update(CS, "🏬 المعارض"), cb_update(CS, "srreg"),
+              msg_update(CS, "معرض النخبة"), cb_update(CS, "src:0"), msg_update(CS, "0559998888"),
+              msg_update(CS, "1010101010"), msg_update(CS, "⏭ تخطي")]:
+        await feed(u)
+    print("SHOWROOM review to admin:", texts(sent_to(ADMIN))[-1][:40].replace("\n", " "))
+    await feed(msg_update(ADMIN, "⚙️ لوحة الإدارة"))
+    print("ADMIN PANEL:", texts(sent_to(ADMIN))[-1].replace("\n", " | "))
+    await feed(cb_update(ADMIN, "srap:1"))
+    print("SHOWROOM approved msg:", texts(sent_to(CS))[-1][:40])
+    # البايع يضيف سيارة
+    csteps = [msg_update(CS, "🚗 أضف سيارتك"), cb_update(CS, "cac:0"), cb_update(CS, "cam:0"),
+              msg_update(CS, "كامري GLX"), msg_update(CS, "2020"), msg_update(CS, "85 ألف"),
+              cb_update(CS, "cat:0"), cb_update(CS, "cacd:1"), msg_update(CS, "75 ألف"),
+              msg_update(CS, "فل كامل، وكالة"),
+              msg_update(CS, photo=[{"file_id": "CPH1", "file_unique_id": "CU1", "width": 1, "height": 1}]),
+              msg_update(CS, "✅ تم"), msg_update(CS, "0501112233")]
+    for u in csteps: await feed(u)
+    print("CAR PREVIEW:", texts(sent_to(CS))[-1][:200].replace("\n", " | "))
+    await feed(cb_update(CS, "casub:yes"))
+    async with Session() as s:
+        c = (await s.execute(select(Car))).scalar_one()
+    print("CAR:", c.id, c.status, c.make, c.model, c.year, c.mileage, c.transmission, c.condition, c.price, len(c.photos), c.showroom_id)
+    print("ADMIN got car review:", texts(sent_to(ADMIN))[-1][:40].replace("\n", " "))
+    # تكرار
+    for u in csteps: await feed(u)
+    await feed(cb_update(CS, "casub:yes"))
+    async with Session() as s:
+        c2 = await s.get(Car, 2)
+    print("CAR DUPLICATE:", c2.duplicate_of)
+    n = len(log)
+    await feed(cb_update(ADMIN, "cap:1"))
+    print("CAR BUYER alert:", [a[:45].replace("\n", " ") for a in texts(sent_to(CB, n))])
+    await feed(cb_update(ADMIN, "crj:2")); await feed(cb_update(ADMIN, "crjr:2:2"))
+    print("CAR reject:", texts(sent_to(CS))[-1][:50].replace("\n", " "))
+    g0 = len(sent_to(-100500))
+    task = asyncio.create_task(services.publish_loop(bot)); await asyncio.sleep(0.5); task.cancel()
+    gp = sent_to(-100500)[g0:]
+    print("CAR GROUP posts:", len(gp), texts(gp)[0][:300].replace("\n", " | ") if gp else None)
+    # بحث
+    n = len(log)
+    for u in [msg_update(CB, "🔎 ابحث عن سيارة"), cb_update(CB, "csc:0"), cb_update(CB, "csm:any"),
+              msg_update(CB, "50 - 80 ألف"), msg_update(CB, "2018+")]:
+        await feed(u)
+    print("CAR SEARCH:", [t[:40].replace("\n", " ") for t in texts(sent_to(CB, n))])
+    n = len(log)
+    for u in [msg_update(CB, "🔎 ابحث عن سيارة"), cb_update(CB, "csc:any"), cb_update(CB, "csm:1"),
+              msg_update(CB, "⏭ تخطي"), msg_update(CB, "⏭ تخطي")]:
+        await feed(u)
+    print("CAR SEARCH none:", [t[:40].replace("\n", " ") for t in texts(sent_to(CB, n))][-2:])
+    await feed(cb_update(CB, "cpc:1"))
+    print("CAR CONTACT:", texts(sent_to(CB))[-1][:50].replace("\n", " "))
+    # deep link من القروب
+    n = len(log); await feed(msg_update(CB, "/start c_1"))
+    print("DEEP LINK car:", [t[:30].replace("\n", " ") for t in texts(sent_to(CB, n))])
+    # سياراتي + إغلاق
+    n = len(log); await feed(msg_update(CS, "📋 سياراتي"))
+    print("MY CARS:", [t[:30].replace("\n", " ") for t in texts(sent_to(CS, n))])
+    await feed(cb_update(CS, "cmclose:1"))
+    async with Session() as s:
+        print("CAR closed:", (await s.get(Car, 1)).status)
+    n = len(log); await feed(msg_update(CB, "📝 طلبات السيارات"))
+    print("MY CAR REQS:", len(sent_to(CB, n)))
+    # القائمة تتبع القسم: إلغاء من قسم السيارات يرجع قائمة السيارات
+    await feed(msg_update(CB, "❌ إلغاء"))
+    print("CANCEL menu (car):", kb_texts(sent_to(CB)[-1])[:2])
+    await feed(msg_update(CB, "🔄 تغيير القسم")); await feed(cb_update(CB, "sec:re"))
+    print("SWITCH to RE menu:", kb_texts(sent_to(CB)[-1])[:2])
+    await feed(msg_update(CB, "❌ إلغاء"))
+    print("CANCEL menu (re):", kb_texts(sent_to(CB)[-1])[:2])
+    # إدارة سيارة برقمها والإحصائيات
+    await feed(cb_update(ADMIN, "cadm:car")); n = len(log); await feed(msg_update(ADMIN, "1"))
+    print("ADMIN car lookup:", [t[:40].replace("\n", " ") for t in texts(sent_to(ADMIN, n))])
+    n = len(log); await feed(cb_update(ADMIN, "adm:stats"))
+    print("STATS msgs:", len(sent_to(ADMIN, n)))
+    print("\n" + texts(sent_to(ADMIN))[-1])
+    # انتهاء تلقائي
+    async with Session() as s:
+        c3 = await s.get(Car, 2); c3.status = "approved"; c3.expires_at = datetime(2000, 1, 1); await s.commit()
+    from bot import car_services
+    await car_services.expire_cars(bot)
+    async with Session() as s:
+        print("CAR expired:", (await s.get(Car, 2)).status)
+    # إعادة التشغيل تحفظ القسم
+    from bot import sections
+    sections._cache.clear(); await sections.load()
+    print("SECTIONS persisted:", sections.get(CB), sections.get(CS))
+    # كل استدعاءات تيليجرام فيها نص مقبول (HTML سليم بدون وسوم ناقصة)
+    import re as _re
+    bad = [t for t in texts([m for m in log if isinstance(m, (SendMessage, SendPhoto, SendMediaGroup))]) if t and len(_re.findall("<b>", t)) != len(_re.findall("</b>", t))]
+    print("UNBALANCED <b>:", len(bad))
     print("\n" + (await services.stats_text())[:200])
     errs = [m for m in log if False]
 asyncio.run(main())

@@ -217,6 +217,11 @@ async def delete_group_messages(bot: Bot, p: Property) -> None:
             pass
 
 
+def _queue_key(x) -> tuple:
+    featured = bool(x.featured_until and x.featured_until > now())
+    return (0 if featured else 1, x.approved_at or now())
+
+
 async def publish_loop(bot: Bot) -> None:
     """طابور النشر: ينشر إعلان واحد كل PUBLISH_INTERVAL_SECONDS، والمميز أولاً"""
     while True:
@@ -229,6 +234,13 @@ async def publish_loop(bot: Bot) -> None:
                     .limit(1)
                 )
                 p = (await s.execute(q)).scalar_one_or_none()
+            # السيارات تنزل في نفس القروب وبنفس الطابور: المميز أولاً ثم الأقدم اعتماداً
+            from . import car_services
+            c = await car_services.next_car_to_publish()
+            if c and (not p or _queue_key(c) < _queue_key(p)):
+                await car_services.publish_one(bot, c)
+                await asyncio.sleep(max(config.publish_interval, 3))
+                continue
             if p:
                 if p.group_message_ids and config.delete_expired_from_group:
                     await delete_group_messages(bot, p)  # عند الرفع نحذف القديم
@@ -369,6 +381,8 @@ async def expiry_loop(bot: Bot) -> None:
                     await bot.send_message(p.owner_id, f"⌛ انتهت مدة إعلانك رقم {p.id}. العقار للحين متوفر؟", reply_markup=kb)
                 except TelegramAPIError:
                     pass
+            from . import car_services
+            await car_services.expire_cars(bot)
             # انتهاء التمييز والتثبيت
             async with Session() as s:
                 q = select(Property).where(Property.pinned_until.is_not(None), Property.pinned_until < now())
@@ -417,7 +431,7 @@ async def stats_text() -> str:
         return "\n".join(f"  • {h(k)}: {c}" for k, c in rows) or "  • لا يوجد"
 
     return (
-        f"📊 <b>إحصائيات {h(config.brand_name)}</b>\n\n"
+        f"📊 <b>إحصائيات {h(config.brand_name)}</b>\n🏠 <b>قسم العقار</b>\n\n"
         f"👥 المستخدمين: {users} (جديد هالأسبوع: {new_users})\n"
         f"🏠 العقارات المنشورة: {by_status.get('approved', 0)}\n"
         f"⏳ قيد المراجعة: {by_status.get('pending', 0)}\n"

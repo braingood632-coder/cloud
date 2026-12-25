@@ -50,4 +50,26 @@ BTN_SKIP = "⏭ تخطي"
 BTN_DONE = "✅ تم"
 BTN_ANY = "الكل"
 
-MENU_BUTTONS = {BTN_ADD, BTN_SEARCH, BTN_REQUEST, BTN_OFFICES, BTN_MY_PROPS, BTN_MY_REQS, BTN_ABOUT, BTN_ADMIN, BTN_CANCEL}
+BTN_SWITCH = "🔄 تغيير القسم"
+
+# ---------------- قسم السيارات ----------------
+BTN_C_ADD = "🚗 أضف سيارتك"
+BTN_C_SEARCH = "🔎 ابحث عن سيارة"
+BTN_C_REQUEST = "🔔 سجّل طلب سيارة"
+BTN_C_SHOWROOMS = "🏬 المعارض"
+BTN_C_MY = "📋 سياراتي"
+BTN_C_MY_REQS = "📝 طلبات السيارات"
+
+RE_BUTTONS = {BTN_ADD, BTN_SEARCH, BTN_REQUEST, BTN_OFFICES, BTN_MY_PROPS, BTN_MY_REQS}
+CAR_BUTTONS = {BTN_C_ADD, BTN_C_SEARCH, BTN_C_REQUEST, BTN_C_SHOWROOMS, BTN_C_MY, BTN_C_MY_REQS}
+
+MENU_BUTTONS = RE_BUTTONS | CAR_BUTTONS | {BTN_ABOUT, BTN_ADMIN, BTN_CANCEL, BTN_SWITCH}
+
+MAKES = [
+    "تويوتا", "هيونداي", "نيسان", "كيا", "فورد", "شيفروليه", "جي إم سي", "لكزس",
+    "مرسيدس", "بي إم دبليو", "هوندا", "مازدا", "ميتسوبيشي", "جيلي", "شانجان", "إم جي",
+    "أودي", "لاند روفر", "جيب", "دودج", "كاديلاك", "إيسوزو", "سوزوكي", "شيري",
+]
+TRANSMISSIONS = ["أوتوماتيك", "عادي (يدوي)"]
+CONDITIONS = ["جديد (زيرو)", "مستعمل - نظيف", "مستعمل - جيد", "يحتاج صيانة"]
+CAR_STATUS_AR = STATUS_AR

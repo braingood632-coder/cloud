@@ -10,7 +10,7 @@ from aiogram.types import BotCommand
 
 from .config import config
 from .db import init_db
-from .handlers import add_property, admin, my, offices, requests, search, start
+from .handlers import add_property, admin, car_admin, cars, my, offices, requests, search, showrooms, start
 from .middlewares import user_mw
 from .services import expiry_loop, publish_loop
 
@@ -23,13 +23,15 @@ def build_dispatcher() -> Dispatcher:
     dp.message.outer_middleware(user_mw)
     dp.callback_query.outer_middleware(user_mw)
     # الترتيب مهم: الإلغاء والبداية أولاً، ثم الإدارة، ثم باقي المسارات
-    dp.include_routers(start.router, admin.router, add_property.router, search.router,
-                       requests.router, offices.router, my.router)
+    dp.include_routers(start.router, admin.router, car_admin.router, add_property.router, search.router,
+                       requests.router, offices.router, my.router, cars.router, showrooms.router)
     return dp
 
 
 async def on_startup(bot: Bot) -> list[asyncio.Task]:
     await init_db()
+    from . import sections
+    await sections.load()
     me = await bot.get_me()
     config.bot_username = me.username
     log.info("Bot @%s started. admins=%s group=%s", me.username, config.admin_ids, config.group_chat_id)

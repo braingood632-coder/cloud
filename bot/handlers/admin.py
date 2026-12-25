@@ -11,7 +11,7 @@ from sqlalchemy import func, or_, select
 
 from .. import constants as C
 from ..config import config, is_admin
-from ..db import BuyerRequest, Office, Property, Session, UpgradeOrder, User
+from ..db import BuyerRequest, Car, CarRequest, Office, Property, Session, Showroom, UpgradeOrder, User
 from ..keyboards import admin_menu, cancel_kb, grid, main_menu, review_kb
 from ..middlewares import refresh_user
 from ..services import (
@@ -48,8 +48,12 @@ async def panel(message: Message, state: FSMContext):
     async with Session() as s:
         pending = await s.scalar(select(func.count(Property.id)).where(Property.status == "pending"))
         offices = await s.scalar(select(func.count(Office.id)).where(Office.status == "pending"))
+        cars = await s.scalar(select(func.count(Car.id)).where(Car.status == "pending"))
+        rooms = await s.scalar(select(func.count(Showroom.id)).where(Showroom.status == "pending"))
     await message.answer(
-        f"⚙️ <b>لوحة الإدارة</b>\n\n⏳ عقارات بانتظار المراجعة: {pending}\n🏢 مكاتب بانتظار الاعتماد: {offices}",
+        f"⚙️ <b>لوحة الإدارة</b>\n\n"
+        f"🏠 عقارات بانتظار المراجعة: {pending}\n🏢 مكاتب بانتظار الاعتماد: {offices}\n\n"
+        f"🚗 سيارات بانتظار المراجعة: {cars}\n🏬 معارض بانتظار الاعتماد: {rooms}",
         reply_markup=admin_menu(),
     )
 
@@ -169,7 +173,9 @@ async def office_decide(cb: CallbackQuery, bot: Bot):
 
 @router.callback_query(F.data == "adm:stats")
 async def stats(cb: CallbackQuery):
+    from ..car_services import stats_text as car_stats_text
     await cb.message.answer(await stats_text())
+    await cb.message.answer(await car_stats_text())
     await cb.answer()
 
 
@@ -205,16 +211,20 @@ async def user_lookup(message: Message, state: FSMContext):
             return
         props = dict((await s.execute(select(Property.status, func.count()).where(Property.owner_id == u.id).group_by(Property.status))).all())
         reqs = await s.scalar(select(func.count(BuyerRequest.id)).where(BuyerRequest.user_id == u.id, BuyerRequest.active.is_(True)))
+        cars = dict((await s.execute(select(Car.status, func.count()).where(Car.owner_id == u.id).group_by(Car.status))).all())
+        creqs = await s.scalar(select(func.count(CarRequest.id)).where(CarRequest.user_id == u.id, CarRequest.active.is_(True)))
     await message.answer("👇", reply_markup=main_menu(message.from_user.id))
-    await message.answer(_user_text(u, props, reqs), reply_markup=_user_kb(u))
+    await message.answer(_user_text(u, props, reqs, cars, creqs), reply_markup=_user_kb(u))
 
 
-def _user_text(u: User, props: dict, reqs: int) -> str:
+def _user_text(u: User, props: dict, reqs: int, cars: dict | None = None, creqs: int = 0) -> str:
+    cars = cars or {}
     return (
         f"👤 <b>{h(u.full_name)}</b> {('@' + h(u.username)) if u.username else ''}\n"
         f"🆔 <code>{u.id}</code>\n📅 التسجيل: {u.created_at:%Y-%m-%d}\n"
-        f"🏠 الإعلانات: منشور {props.get('approved', 0)} | معلق {props.get('pending', 0)} | مرفوض {props.get('rejected', 0)}\n"
-        f"🔔 الطلبات النشطة: {reqs}\n"
+        f"🏠 إعلانات العقار: منشور {props.get('approved', 0)} | معلق {props.get('pending', 0)} | مرفوض {props.get('rejected', 0)}\n"
+        f"🚗 إعلانات السيارات: منشور {cars.get('approved', 0)} | معلق {cars.get('pending', 0)} | مرفوض {cars.get('rejected', 0)}\n"
+        f"🔔 الطلبات النشطة: عقار {reqs} | سيارات {creqs}\n"
         f"الحالة: {'🚫 محظور' if u.is_banned else '✅ نشط'}"
     )
 
@@ -234,6 +244,8 @@ async def toggle_ban(cb: CallbackQuery, bot: Bot):
         banned = u.is_banned
         if banned:  # نوقف طلباته ونرفض إعلاناته المعلقة
             for r in (await s.execute(select(BuyerRequest).where(BuyerRequest.user_id == uid))).scalars():
+                r.active = False
+            for r in (await s.execute(select(CarRequest).where(CarRequest.user_id == uid))).scalars():
                 r.active = False
         await s.commit()
     refresh_user(uid)

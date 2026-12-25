@@ -51,6 +51,14 @@ class UserMiddleware(BaseMiddleware):
             elif isinstance(event, CallbackQuery):
                 await event.answer("🚫 حسابك موقوف", show_alert=True)
             return None
+        if isinstance(event, Message) and event.text:
+            # أي زر من قائمة قسم يحدد القسم الحالي للمستخدم
+            from . import constants as C
+            from . import sections
+            if event.text in C.RE_BUTTONS:
+                await sections.set_section(u.id, sections.RE)
+            elif event.text in C.CAR_BUTTONS:
+                await sections.set_section(u.id, sections.CAR)
         async with self.locks[u.id]:
             return await handler(event, data)
 

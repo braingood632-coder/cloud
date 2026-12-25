@@ -8,11 +8,38 @@ from .config import config, is_admin
 
 
 def main_menu(user_id: int) -> ReplyKeyboardMarkup:
+    """قائمة القسم اللي اختاره المستخدم آخر مرة"""
+    from . import sections
+    if sections.get(user_id) == sections.CAR:
+        return cars_menu(user_id)
+    return re_menu(user_id)
+
+
+def section_chooser() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=[[
+        InlineKeyboardButton(text="🏠 عقارات", callback_data="sec:re"),
+        InlineKeyboardButton(text="🚗 سيارات", callback_data="sec:car"),
+    ]])
+
+
+def re_menu(user_id: int) -> ReplyKeyboardMarkup:
     rows = [
         [KeyboardButton(text=C.BTN_ADD), KeyboardButton(text=C.BTN_SEARCH)],
         [KeyboardButton(text=C.BTN_REQUEST), KeyboardButton(text=C.BTN_OFFICES)],
         [KeyboardButton(text=C.BTN_MY_PROPS), KeyboardButton(text=C.BTN_MY_REQS)],
-        [KeyboardButton(text=C.BTN_ABOUT)],
+        [KeyboardButton(text=C.BTN_ABOUT), KeyboardButton(text=C.BTN_SWITCH)],
+    ]
+    if is_admin(user_id):
+        rows.append([KeyboardButton(text=C.BTN_ADMIN)])
+    return ReplyKeyboardMarkup(keyboard=rows, resize_keyboard=True, input_field_placeholder="اختر من القائمة")
+
+
+def cars_menu(user_id: int) -> ReplyKeyboardMarkup:
+    rows = [
+        [KeyboardButton(text=C.BTN_C_ADD), KeyboardButton(text=C.BTN_C_SEARCH)],
+        [KeyboardButton(text=C.BTN_C_REQUEST), KeyboardButton(text=C.BTN_C_SHOWROOMS)],
+        [KeyboardButton(text=C.BTN_C_MY), KeyboardButton(text=C.BTN_C_MY_REQS)],
+        [KeyboardButton(text=C.BTN_ABOUT), KeyboardButton(text=C.BTN_SWITCH)],
     ]
     if is_admin(user_id):
         rows.append([KeyboardButton(text=C.BTN_ADMIN)])
@@ -136,15 +163,80 @@ def review_kb(pid: int) -> InlineKeyboardMarkup:
 
 def admin_menu() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text="⏳ العقارات المعلقة", callback_data="adm:pending")],
-        [InlineKeyboardButton(text="🏢 المكاتب المعلقة", callback_data="adm:offices")],
+        [InlineKeyboardButton(text="⏳ العقارات المعلقة", callback_data="adm:pending"),
+         InlineKeyboardButton(text="⏳ السيارات المعلقة", callback_data="cadm:pending")],
+        [InlineKeyboardButton(text="🏢 المكاتب المعلقة", callback_data="adm:offices"),
+         InlineKeyboardButton(text="🏬 المعارض المعلقة", callback_data="cadm:showrooms")],
         [InlineKeyboardButton(text="📊 الإحصائيات", callback_data="adm:stats")],
-        [InlineKeyboardButton(text="🔎 طلبات الباحثين", callback_data="adm:requests")],
+        [InlineKeyboardButton(text="🔎 طلبات العقار", callback_data="adm:requests"),
+         InlineKeyboardButton(text="🔎 طلبات السيارات", callback_data="cadm:requests")],
         [InlineKeyboardButton(text="👥 إدارة مستخدم", callback_data="adm:user")],
-        [InlineKeyboardButton(text="🔎 إدارة عقار برقمه", callback_data="adm:prop")],
+        [InlineKeyboardButton(text="🔎 إدارة عقار برقمه", callback_data="adm:prop"),
+         InlineKeyboardButton(text="🔎 إدارة سيارة برقمها", callback_data="cadm:car")],
         [InlineKeyboardButton(text="💳 طلبات التمييز والدفع", callback_data="adm:orders")],
         [InlineKeyboardButton(text="📢 رسالة لكل المستخدمين", callback_data="adm:broadcast")],
     ])
 
 
 remove_kb = ReplyKeyboardRemove()
+
+
+# ---------------- قسم السيارات ----------------
+
+def car_city_kb(prefix: str, allow_other: bool = True, allow_any: bool = False) -> InlineKeyboardMarkup:
+    items = [(c, f"{prefix}:{i}") for i, c in enumerate(C.CITIES)]
+    extra = []
+    if allow_any:
+        extra.append(("🇸🇦 كل المدن", f"{prefix}:any"))
+    if allow_other:
+        extra.append(("✍️ مدينة أخرى", f"{prefix}:other"))
+    return grid(items, 3, extra)
+
+
+def make_kb(prefix: str, allow_any: bool = False, allow_other: bool = True) -> InlineKeyboardMarkup:
+    items = [(m, f"{prefix}:{i}") for i, m in enumerate(C.MAKES)]
+    extra = []
+    if allow_any:
+        extra.append(("🔄 أي ماركة", f"{prefix}:any"))
+    if allow_other:
+        extra.append(("✍️ ماركة أخرى", f"{prefix}:other"))
+    return grid(items, 3, extra)
+
+
+def transmission_kb(prefix: str, allow_any: bool = False) -> InlineKeyboardMarkup:
+    items = [(t, f"{prefix}:{i}") for i, t in enumerate(C.TRANSMISSIONS)]
+    extra = [("🔄 أي قير", f"{prefix}:any")] if allow_any else None
+    return grid(items, 2, extra)
+
+
+def condition_kb(prefix: str) -> InlineKeyboardMarkup:
+    items = [(t, f"{prefix}:{i}") for i, t in enumerate(C.CONDITIONS)]
+    return grid(items, 2)
+
+
+def car_buttons(c) -> InlineKeyboardMarkup:
+    rows = [[InlineKeyboardButton(text="📞 عرض التواصل", callback_data=f"cpc:{c.id}")]]
+    if c.showroom_id:
+        rows.append([InlineKeyboardButton(text="🏬 ملف المعرض", callback_data=f"sr:{c.showroom_id}")])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def owner_car_kb(c) -> InlineKeyboardMarkup:
+    rows = []
+    if c.status == "approved":
+        rows.append([InlineKeyboardButton(text="🔒 تم البيع (إغلاق)", callback_data=f"cmclose:{c.id}")])
+    if c.status == "expired":
+        rows.append([InlineKeyboardButton(text="♻️ تجديد الإعلان", callback_data=f"cmrenew:{c.id}")])
+    if c.status in ("pending", "rejected", "expired", "closed"):
+        rows.append([InlineKeyboardButton(text="🗑 حذف", callback_data=f"cmdel:{c.id}")])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def car_review_kb(cid: int) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [
+            InlineKeyboardButton(text="✅ قبول ونشر", callback_data=f"cap:{cid}"),
+            InlineKeyboardButton(text="❌ رفض", callback_data=f"crj:{cid}"),
+        ],
+        [InlineKeyboardButton(text="⭐ قبول كمميز", callback_data=f"capf:{cid}")],
+    ])
