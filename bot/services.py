@@ -148,6 +148,8 @@ async def approve_property(bot: Bot, pid: int, featured: bool = False) -> Proper
         if featured:
             p.featured_until = now() + timedelta(days=config.featured_days)
         await s.commit()
+    from . import subscription
+    await subscription.consume_ad(p.owner_id)  # باقة عدد إعلانات في Cloud: كل إعلان معتمد يخصم واحد
     try:
         await bot.send_message(
             p.owner_id,

@@ -41,6 +41,13 @@ class Adm(StatesGroup):
     broadcast_confirm = State()
 
 
+def _sub_line() -> str:
+    from .. import subscription
+    if subscription.enabled():
+        return f"🔒 إضافة الإعلانات للمشتركين في @{subscription.SUB_BOT} فقط: ✅ شغال"
+    return f"🔓 شرط الاشتراك في @{subscription.SUB_BOT}: ⛔️ موقف (يحتاج مفتاح FIREBASE_SERVICE_ACCOUNT في Render)"
+
+
 @router.message(StateFilter("*"), Command("admin"))
 @router.message(StateFilter("*"), F.text == C.BTN_ADMIN)
 async def panel(message: Message, state: FSMContext):
@@ -53,7 +60,8 @@ async def panel(message: Message, state: FSMContext):
     await message.answer(
         f"⚙️ <b>لوحة الإدارة</b>\n\n"
         f"🏠 عقارات بانتظار المراجعة: {pending}\n🏢 مكاتب بانتظار الاعتماد: {offices}\n\n"
-        f"🚗 سيارات بانتظار المراجعة: {cars}\n🏬 معارض بانتظار الاعتماد: {rooms}",
+        f"🚗 سيارات بانتظار المراجعة: {cars}\n🏬 معارض بانتظار الاعتماد: {rooms}\n\n"
+        + _sub_line(),
         reply_markup=admin_menu(),
     )
 

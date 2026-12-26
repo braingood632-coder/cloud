@@ -326,6 +326,59 @@ async def main():
     print("DEEP add_car:", [t[:30].replace("\n", " ") for t in texts(sent_to(73, n))])
     n = len(log); await feed(msg_update(74, "/start add_re"))
     print("DEEP add_re:", [t[:30].replace("\n", " ") for t in texts(sent_to(74, n))])
+    # ===================== الاشتراك الإلزامي (Cloud) =====================
+    from bot import subscription
+    print("SUB enabled before:", subscription.enabled())
+    import datetime as _dt
+    future = _dt.datetime.now(_dt.timezone.utc) + _dt.timedelta(days=5)
+    FAKE = {(80, G2): [{"status": "active", "endDate": future}],             # اشتراك مدة
+            (81, G2): [{"status": "active", "endDate": None, "planAds": 1, "adsLeft": 1, "paidAt": future}]}  # باقة إعلان واحد
+    def fake(uid, gid):
+        return [(None, d) for d in FAKE.get((uid, gid), []) if d["status"] == "active"]
+    subscription._fake_fetch = fake
+    subscription._cache.clear()
+    print("SUB enabled:", subscription.enabled(), await subscription.groups())
+    n = len(log); await feed(msg_update(82, "🏠 أضف عقارك"))
+    m = sent_to(82, n)[-1]
+    print("NON-SUB add RE:", m.text[:40].replace("\n", " "), [b.url for r in m.reply_markup.inline_keyboard for b in r])
+    n = len(log); await feed(msg_update(82, "/start add_car"))
+    print("NON-SUB add car:", texts(sent_to(82, n))[-1][:40].replace("\n", " "))
+    n = len(log); await feed(msg_update(82, "🔎 ابحث عن سيارة"))
+    print("NON-SUB search allowed:", texts(sent_to(82, n))[0][:30])
+    n = len(log); await feed(msg_update(80, "🚗 أضف سيارتك"))
+    print("SUB(time) add car:", texts(sent_to(80, n))[-1][:30])
+    n = len(log); await feed(msg_update(ADMIN, "🚗 أضف سيارتك"))
+    print("ADMIN exempt:", texts(sent_to(ADMIN, n))[-1][:30])
+    # باقة إعلان واحد: يضيف، ينعتمد، ينخصم، وبعدها ما يقدر
+    s81 = [msg_update(81, "🚗 أضف سيارتك"), cb_update(81, "cac:2"), cb_update(81, "cam:2"),
+           msg_update(81, "صني"), msg_update(81, "2019"), msg_update(81, "⏭ تخطي"),
+           cb_update(81, "cat:0"), cb_update(81, "cacd:2"), msg_update(81, "⏭ تخطي"),
+           msg_update(81, "⏭ تخطي"), msg_update(81, "⏭ تخطي"), msg_update(81, "⏭ تخطي"), cb_update(81, "casub:yes")]
+    for u in s81: await feed(u)
+    async with Session() as s:
+        c81 = (await s.execute(select(Car).where(Car.owner_id == 81))).scalar_one()
+    print("ADS-plan car submitted:", c81.id, c81.status)
+    await feed(cb_update(ADMIN, f"cap:{c81.id}"))
+    print("ads left after approval:", FAKE[(81, G2)][0]["adsLeft"], FAKE[(81, G2)][0]["status"])
+    n = len(log); await feed(msg_update(81, "🚗 أضف سيارتك"))
+    print("ADS used up -> blocked:", texts(sent_to(81, n))[-1][:30].replace("\n", " "))
+    # الاشتراك ينتهي وسط الإضافة: يتوقف عند الإرسال
+    for u in s81[:-1]: await feed(msg_update(80, u.message.text) if u.message else cb_update(80, u.callback_query.data))
+    FAKE[(80, G2)][0]["endDate"] = _dt.datetime.now(_dt.timezone.utc) - _dt.timedelta(days=1); subscription._cache.clear()
+    n = len(log); await feed(cb_update(80, "casub:yes"))
+    print("EXPIRED at submit:", texts(sent_to(80, n))[-1][:30].replace("\n", " "))
+    # تنبيه القروب: غير المشترك يتركه لـ Cloud، والمشترك يجيه التنبيه
+    n = len(log); await feed(grp_msg(G2, 82, "اعلان")); print("GROUP non-sub notice (0):", len(sent_to(G2, n)))
+    FAKE[(83, G2)] = [{"status": "active", "endDate": future}]
+    n = len(log); await feed(grp_msg(G2, 83, "اعلان")); print("GROUP sub notice (1):", len(sent_to(G2, n)))
+    # فشل الاتصال بـ Firestore
+    def broken(uid, gid): raise RuntimeError("down")
+    subscription._fake_fetch = broken; subscription._cache.clear()
+    n = len(log); await feed(msg_update(84, "🏠 أضف عقارك"))
+    print("CHECK failed:", texts(sent_to(84, n))[-1][:30])
+    n = len(log); await feed(msg_update(ADMIN, "⚙️ لوحة الإدارة"))
+    print("ADMIN sub line:", texts(sent_to(ADMIN, n))[-1].split("\n")[-1])
+    subscription._fake_fetch = None
     # إدارة سيارة برقمها والإحصائيات
     await feed(cb_update(ADMIN, "cadm:car")); n = len(log); await feed(msg_update(ADMIN, "1"))
     print("ADMIN car lookup:", [t[:40].replace("\n", " ") for t in texts(sent_to(ADMIN, n))])

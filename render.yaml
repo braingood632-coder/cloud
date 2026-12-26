@@ -23,6 +23,11 @@ services:
         sync: false
       - key: REVIEW_CHAT_ID
         sync: false
+      # الاشتراك الإلزامي عن طريق بوت Cloud: نفس قيمة FIREBASE_SERVICE_ACCOUNT في خدمة cloud-bot
+      - key: FIREBASE_SERVICE_ACCOUNT
+        sync: false
+      - key: SUB_BOT_USERNAME
+        value: Cloude3bot
       - key: BRAND_NAME
         value: عقارات السعودية 2030
       - key: LISTING_DAYS

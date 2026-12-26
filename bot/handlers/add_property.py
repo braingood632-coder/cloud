@@ -51,6 +51,9 @@ async def start_add(message: Message, state: FSMContext):
     if pending >= MAX_PENDING:
         await message.answer("عندك إعلانات كثيرة قيد المراجعة، انتظر اعتمادها أول 🙏")
         return
+    from .. import subscription
+    if not await subscription.guard(message):
+        return
     await state.set_state(Add.deal)
     await message.answer("🏠 <b>إضافة عقار جديد</b>\n\nتقدر تلغي بأي وقت بـ /cancel", reply_markup=cancel_kb())
     await message.answer("العقار للبيع ولا للإيجار؟", reply_markup=deal_kb("ad"))
@@ -362,6 +365,12 @@ async def submit(cb: CallbackQuery, state: FSMContext, bot: Bot):
         else:
             await cb.message.edit_text("تم إلغاء الإعلان.")
         await cb.message.answer("القائمة الرئيسية 👇", reply_markup=main_menu(cb.from_user.id))
+        await cb.answer()
+        return
+    from .. import subscription
+    if not await subscription.guard(cb.message, cb.from_user.id):
+        await state.clear()
+        await cb.message.edit_reply_markup(reply_markup=None)
         await cb.answer()
         return
     data = await state.get_data()

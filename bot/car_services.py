@@ -137,6 +137,8 @@ async def approve_car(bot: Bot, cid: int, featured: bool = False) -> Car | None:
         if featured:
             c.featured_until = _now() + timedelta(days=config.featured_days)
         await s.commit()
+    from . import subscription
+    await subscription.consume_ad(c.owner_id)  # باقة عدد إعلانات في Cloud: كل إعلان معتمد يخصم واحد
     try:
         await bot.send_message(
             c.owner_id,

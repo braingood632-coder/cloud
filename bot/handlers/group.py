@@ -147,6 +147,14 @@ async def group_message(message: Message, bot: Bot):
         return
     if is_admin(u.id) or u.id in await _group_admins(bot, chat.id):
         return
+    from .. import subscription
+    if subscription.enabled():
+        # غير المشتركين يتكفل فيهم بوت Cloud (يحذف رسالتهم وينبههم)، التنبيه هنا للمشتركين بس
+        try:
+            if await subscription.status(u.id) == "none":
+                return
+        except subscription.CheckFailed:
+            return
     now = time.monotonic()
     key = (chat.id, u.id)
     if now - _user_last.get(key, -1e9) < config.notice_user_cooldown:
