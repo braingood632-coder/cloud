@@ -23,9 +23,12 @@ services:
         sync: false
       - key: REVIEW_CHAT_ID
         sync: false
-      # الاشتراك الإلزامي عن طريق بوت Cloud: نفس قيمة FIREBASE_SERVICE_ACCOUNT في خدمة cloud-bot
+      # الاشتراك الإلزامي عن طريق بوت Cloud: Render ينسخ القيمة تلقائياً من خدمة cloud-bot
       - key: FIREBASE_SERVICE_ACCOUNT
-        sync: false
+        fromService:
+          type: web
+          name: cloud-bot
+          envVarKey: FIREBASE_SERVICE_ACCOUNT
       - key: SUB_BOT_USERNAME
         value: Cloude3bot
       - key: BRAND_NAME
