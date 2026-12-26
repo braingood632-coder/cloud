@@ -169,31 +169,16 @@ async def reject_car(bot: Bot, cid: int, reason: str) -> Car | None:
 
 # ---------------- النشر في القروب ----------------
 
-async def publish_car(bot: Bot, c: Car) -> list[int]:
-    if not config.group_chat_id:
-        return []
+async def publish_car(bot: Bot, c: Car) -> list:
+    from .groups import post_listing
     async with Session() as s:
         showroom = await get_showroom(s, c)
-    text = car_text(c, showroom, for_group=True)
-    if c.photos:
-        if len(c.photos) == 1:
-            m = await bot.send_photo(config.group_chat_id, c.photos[0]["id"], caption=text)
-            return [m.message_id]
-        media = [InputMediaPhoto(media=x["id"], caption=text if i == 0 else None) for i, x in enumerate(c.photos[:10])]
-        msgs = await bot.send_media_group(config.group_chat_id, media)
-        return [m.message_id for m in msgs]
-    m = await bot.send_message(config.group_chat_id, text, disable_web_page_preview=True)
-    return [m.message_id]
+    return await post_listing(bot, car_text(c, showroom, for_group=True), c.photos)
 
 
 async def delete_car_messages(bot: Bot, c: Car) -> None:
-    if not config.group_chat_id or not c.group_message_ids:
-        return
-    for mid in c.group_message_ids:
-        try:
-            await bot.delete_message(config.group_chat_id, mid)
-        except TelegramAPIError:
-            pass
+    from .groups import delete_listing
+    await delete_listing(bot, c.group_message_ids)
 
 
 async def next_car_to_publish() -> Car | None:

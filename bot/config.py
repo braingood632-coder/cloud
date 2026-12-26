@@ -34,6 +34,10 @@ class Config:
     require_ad_license: bool = _bool("REQUIRE_AD_LICENSE", True)
     publish_interval: int = _int("PUBLISH_INTERVAL_SECONDS", 60)
     delete_expired_from_group: bool = _bool("DELETE_EXPIRED_FROM_GROUP", True)
+    # تنبيه القروب: كل كم ثانية ينبه نفس الشخص، وبعد كم ثانية تنحذف رسالة التنبيه (0 = تبقى)
+    notice_user_cooldown: int = _int("NOTICE_USER_COOLDOWN_SECONDS", 600)
+    notice_group_cooldown: int = _int("NOTICE_GROUP_COOLDOWN_SECONDS", 30)
+    notice_delete_after: int = _int("NOTICE_DELETE_AFTER_SECONDS", 120)
 
     monetization: bool = _bool("MONETIZATION_ENABLED", False)
     price_featured: int = _int("PRICE_FEATURED", 50)

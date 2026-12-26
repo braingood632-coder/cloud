@@ -180,41 +180,19 @@ async def reject_property(bot: Bot, pid: int, reason: str) -> Property | None:
 
 # ---------------- النشر في القروب ----------------
 
-async def publish_to_group(bot: Bot, p: Property) -> list[int]:
-    if not config.group_chat_id:
-        return []
+async def publish_to_group(bot: Bot, p: Property) -> list:
+    from .groups import pin_listing, post_listing
     async with Session() as s:
         office = await get_office(s, p)
-    text = property_text(p, office, for_group=True)
-    ids: list[int] = []
-    if p.photos:
-        if len(p.photos) == 1:
-            m = await bot.send_photo(config.group_chat_id, p.photos[0]["id"], caption=text)
-            ids = [m.message_id]
-        else:
-            media = [InputMediaPhoto(media=x["id"], caption=text if i == 0 else None)
-                     for i, x in enumerate(p.photos[:10])]
-            msgs = await bot.send_media_group(config.group_chat_id, media)
-            ids = [m.message_id for m in msgs]
-    else:
-        m = await bot.send_message(config.group_chat_id, text, disable_web_page_preview=True)
-        ids = [m.message_id]
+    ids = await post_listing(bot, property_text(p, office, for_group=True), p.photos)
     if p.pinned_until and p.pinned_until > now() and ids:
-        try:
-            await bot.pin_chat_message(config.group_chat_id, ids[0], disable_notification=True)
-        except TelegramAPIError as e:
-            log.warning("pin failed: %s", e)
+        await pin_listing(bot, ids)
     return ids
 
 
 async def delete_group_messages(bot: Bot, p: Property) -> None:
-    if not config.group_chat_id or not p.group_message_ids:
-        return
-    for mid in p.group_message_ids:
-        try:
-            await bot.delete_message(config.group_chat_id, mid)
-        except TelegramAPIError:
-            pass
+    from .groups import delete_listing
+    await delete_listing(bot, p.group_message_ids)
 
 
 def _queue_key(x) -> tuple:
@@ -388,11 +366,9 @@ async def expiry_loop(bot: Bot) -> None:
                 q = select(Property).where(Property.pinned_until.is_not(None), Property.pinned_until < now())
                 for p in list((await s.execute(q)).scalars()):
                     p.pinned_until = None
-                    if config.group_chat_id and p.group_message_ids:
-                        try:
-                            await bot.unpin_chat_message(config.group_chat_id, message_id=p.group_message_ids[0])
-                        except TelegramAPIError:
-                            pass
+                    if p.group_message_ids:
+                        from .groups import unpin_listing
+                        await unpin_listing(bot, p.group_message_ids)
                 await s.commit()
         except Exception:
             log.exception("expiry loop error")
@@ -461,11 +437,9 @@ async def apply_upgrade(bot: Bot, pid: int, kind: str) -> Property | None:
             p.featured_until = base + timedelta(days=config.featured_days)
         elif kind == "pinned":
             p.pinned_until = max(now(), p.pinned_until or now()) + timedelta(days=config.pinned_days)
-            if config.group_chat_id and p.group_message_ids and not p.publish_requested:
-                try:
-                    await bot.pin_chat_message(config.group_chat_id, p.group_message_ids[0], disable_notification=True)
-                except TelegramAPIError as e:
-                    log.warning("pin failed: %s", e)
+            if p.group_message_ids and not p.publish_requested:
+                from .groups import pin_listing
+                await pin_listing(bot, p.group_message_ids)
         elif kind == "bump":
             p.publish_requested = True
         await s.commit()

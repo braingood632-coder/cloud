@@ -27,8 +27,12 @@ class UserMiddleware(BaseMiddleware):
         if u is None or u.is_bot:
             return await handler(event, data)
         if isinstance(event, Message) and event.chat.type != "private":
-            # البوت يشتغل بالخاص فقط، ما عدا قروب المراجعة للمشرفين
-            if not (config.review_chat_id and event.chat.id == config.review_chat_id and is_admin(u.id)):
+            # قروب المراجعة للمشرفين يكمل عادي، وباقي القروبات تروح لمعالج القروبات (التنبيه) بدون تسجيل المستخدم
+            if not (config.review_chat_id and event.chat.id == config.review_chat_id):
+                if event.chat.type in ("group", "supergroup"):
+                    return await handler(event, data)
+                return None
+            if not is_admin(u.id):
                 return None
         now = datetime.utcnow()
         last = self._seen.get(u.id, 0)

@@ -221,6 +221,17 @@ class CarSearchLog(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
 
 
+class BotGroup(Base):
+    """القروبات اللي البوت فيها: هل تنشر فيها الإعلانات، وهل ينبه البوت اللي ينزل إعلان بنفسه"""
+    __tablename__ = "bot_groups"
+    chat_id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    title: Mapped[str | None] = mapped_column(String(255))
+    publish: Mapped[bool] = mapped_column(Boolean, default=False)  # ينشر فيها إعلانات البوت
+    notice: Mapped[bool] = mapped_column(Boolean, default=False)   # تنبيه «الإعلان عن طريق البوت»
+    active: Mapped[bool] = mapped_column(Boolean, default=True)    # البوت للحين عضو فيها
+    created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
+
+
 if config.database_url.startswith("sqlite"):
     os.makedirs("data", exist_ok=True)
 

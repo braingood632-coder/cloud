@@ -92,6 +92,16 @@ async def cmd_start(message: Message, command: CommandObject, state: FSMContext,
         await message.answer("أهلاً 👋", reply_markup=main_menu(uid))
         await send_showroom(message, int(arg[2:]))
         return
+    if arg in ("add_re", "add_car"):  # من زر تنبيه القروب
+        if arg == "add_car":
+            from .cars import start_add as add_car
+            await sections.set_section(uid, sections.CAR)
+            await add_car(message, state)
+        else:
+            from .add_property import start_add as add_re
+            await sections.set_section(uid, sections.RE)
+            await add_re(message, state)
+        return
     await message.answer(CHOOSER_TEXT, reply_markup=section_chooser())
 
 

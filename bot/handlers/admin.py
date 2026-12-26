@@ -11,7 +11,7 @@ from sqlalchemy import func, or_, select
 
 from .. import constants as C
 from ..config import config, is_admin
-from ..db import BuyerRequest, Car, CarRequest, Office, Property, Session, Showroom, UpgradeOrder, User
+from ..db import BotGroup, BuyerRequest, Car, CarRequest, Office, Property, Session, Showroom, UpgradeOrder, User
 from ..keyboards import admin_menu, cancel_kb, grid, main_menu, review_kb
 from ..middlewares import refresh_user
 from ..services import (
@@ -411,3 +411,76 @@ async def _broadcast(bot: Bot, admin_id: int, src_chat: int, src_msg: int):
         await bot.send_message(admin_id, f"📢 انتهى الإرسال: وصل {ok}، فشل {fail}")
     except TelegramAPIError:
         pass
+
+
+# ---------- القروبات المربوطة ----------
+
+def _group_text(g: BotGroup) -> str:
+    on = lambda v: "✅ شغال" if v else "⛔️ موقف"
+    state = "" if g.active else "\n⚠️ البوت مو موجود في القروب حالياً"
+    linked = "🔗 مربوط" if (g.publish or g.notice) else "🔌 مفصول"
+    return (
+        f"👥 <b>{h(g.title or 'قروب')}</b> | {linked}\n<code>{g.chat_id}</code>\n"
+        f"📢 نشر الإعلانات: {on(g.publish)}\n"
+        f"🔔 تنبيه «الإعلان عن طريق البوت»: {on(g.notice)}{state}"
+    )
+
+
+def _group_kb(g: BotGroup) -> InlineKeyboardMarkup:
+    cid = g.chat_id
+    rows = [
+        [InlineKeyboardButton(text=("⛔️ أوقف النشر" if g.publish else "📢 شغّل النشر"), callback_data=f"grp:pub:{cid}"),
+         InlineKeyboardButton(text=("🔕 أوقف التنبيه" if g.notice else "🔔 شغّل التنبيه"), callback_data=f"grp:ntc:{cid}")],
+    ]
+    if g.publish or g.notice:
+        rows.append([InlineKeyboardButton(text="🔌 فصل القروب (يوقف الكل)", callback_data=f"grp:unl:{cid}")])
+    else:
+        rows.append([InlineKeyboardButton(text="🔗 ربط القروب (نشر + تنبيه)", callback_data=f"grp:link:{cid}")])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+@router.callback_query(F.data == "adm:groups")
+async def groups_list(cb: CallbackQuery):
+    async with Session() as s:
+        groups = list((await s.execute(select(BotGroup).order_by(BotGroup.active.desc(), BotGroup.created_at))).scalars())
+    await cb.answer()
+    await cb.message.answer(
+        "👥 <b>القروبات</b>\n\nلربط قروب جديد: أضف البوت للقروب كمشرف، ويوصلك إشعار هنا تربطه بضغطة.\n"
+        "المربوط ينشر فيه البوت الإعلانات المعتمدة، والتنبيه يرد على اللي ينزل إعلان بنفسه ويوجهه للبوت."
+    )
+    if not groups:
+        await cb.message.answer("ما فيه قروبات مسجلة للحين.")
+        return
+    for g in groups:
+        await cb.message.answer(_group_text(g), reply_markup=_group_kb(g))
+
+
+@router.callback_query(F.data.startswith("grp:"))
+async def group_toggle(cb: CallbackQuery):
+    _, action, cid = cb.data.split(":", 2)
+    async with Session() as s:
+        g = await s.get(BotGroup, int(cid))
+        if not g:
+            await cb.answer("القروب غير موجود", show_alert=True)
+            return
+        if action == "pub":
+            g.publish = not g.publish
+        elif action == "ntc":
+            g.notice = not g.notice
+        elif action == "link":
+            g.publish = g.notice = True
+        elif action == "unl":
+            g.publish = g.notice = False
+        await s.commit()
+    if action == "show":
+        try:
+            await cb.message.edit_reply_markup(reply_markup=None)
+        except TelegramAPIError:
+            pass
+        await cb.answer("تقدر تربطه بعدين من «👥 القروبات المربوطة»", show_alert=True)
+        return
+    try:
+        await cb.message.edit_text(_group_text(g), reply_markup=_group_kb(g))
+    except TelegramAPIError:
+        await cb.message.answer(_group_text(g), reply_markup=_group_kb(g))
+    await cb.answer("تم ✅")

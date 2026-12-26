@@ -3,7 +3,8 @@ import asyncio, os, sys, itertools
 if os.path.exists("/tmp/realestate_sim.db"): os.remove("/tmp/realestate_sim.db")
 os.environ.update(BOT_TOKEN="1:TEST", ADMIN_IDS="999", GROUP_CHAT_ID="-100500",
                   DATABASE_URL="sqlite+aiosqlite:////tmp/realestate_sim.db", PUBLISH_INTERVAL_SECONDS="0",
-                  MONETIZATION_ENABLED="true", REQUIRE_AD_LICENSE="true")
+                  MONETIZATION_ENABLED="true", REQUIRE_AD_LICENSE="true",
+                  NOTICE_GROUP_COOLDOWN_SECONDS="0", NOTICE_DELETE_AFTER_SECONDS="0")
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from datetime import datetime
 from aiogram import Bot
@@ -30,6 +31,8 @@ class Fake(BaseSession):
             return [fake_msg(method.chat_id) for _ in method.media]
         if isinstance(method, (SendMessage, SendPhoto, SendLocation)):
             return fake_msg(method.chat_id, getattr(method, "text", None) or getattr(method, "caption", None))
+        if isinstance(method, GetChatAdministrators):
+            return []
         if isinstance(method, CopyMessage):
             return MessageId(message_id=1)
         if isinstance(method, (EditMessageText, EditMessageReplyMarkup, EditMessageCaption)):
@@ -262,6 +265,67 @@ async def main():
     print("MENU /cars:", kb_texts(sent_to(CB)[-1])[:2], sections_get(CB))
     await feed(msg_update(CB, "/realestate"))
     print("MENU /realestate:", kb_texts(sent_to(CB)[-1])[:2], sections_get(CB))
+    # ===================== القروبات =====================
+    def grp_msg(chat, uid, text=None, **extra):
+        m = {"message_id": next(mid), "date": int(datetime.now().timestamp()),
+             "chat": {"id": chat, "type": "supergroup", "title": f"g{chat}"},
+             "from": {"id": uid, "is_bot": False, "first_name": f"u{uid}"}}
+        if text is not None: m["text"] = text
+        m.update(extra)
+        return Update(update_id=next(uid_counter), message=m)
+    G1, G2, MEM = -100500, -100600, 70
+    n = len(log); await feed(grp_msg(G1, MEM, "للبيع فيلا بالرياض 0501234567"))
+    nt = sent_to(G1, n)
+    print("GROUP notice:", len(nt), nt[0].text[:60].replace("\n", " ") if nt else None, kb_texts(nt[0]) if nt else None,
+          [b.url for r in nt[0].reply_markup.inline_keyboard for b in r] if nt else None)
+    n = len(log); await feed(grp_msg(G1, MEM, "ثاني رسالة")); print("GROUP notice cooldown (0 expected):", len(sent_to(G1, n)))
+    n = len(log); await feed(grp_msg(G1, ADMIN, "رسالة مشرف")); print("GROUP admin no notice (0):", len(sent_to(G1, n)))
+    n = len(log); await feed(grp_msg(G1, 71, "🏠 أضف عقارك"))
+    print("GROUP menu text -> only notice, no flow:", [t[:20] for t in texts(sent_to(G1, n))], len(sent_to(71, n)))
+    # البوت ينضاف لقروب جديد
+    bot_user = {"id": 1, "is_bot": True, "first_name": "b", "username": "test_bot"}
+    n = len(log)
+    await feed(Update(update_id=next(uid_counter), my_chat_member={
+        "chat": {"id": G2, "type": "supergroup", "title": "قروب جدة"}, "from": {"id": ADMIN, "is_bot": False, "first_name": "a"},
+        "date": int(datetime.now().timestamp()),
+        "old_chat_member": {"status": "left", "user": bot_user}, "new_chat_member": {"status": "member", "user": bot_user}}))
+    print("ADMIN told about new group:", [t[:40].replace("\n", " ") for t in texts(sent_to(ADMIN, n))])
+    n = len(log); await feed(grp_msg(G2, MEM, "اعلان")); print("G2 not linked, no notice (0):", len(sent_to(G2, n)))
+    await feed(cb_update(ADMIN, f"grp:link:{G2}"))
+    n = len(log); await feed(msg_update(ADMIN, "⚙️ لوحة الإدارة")); await feed(cb_update(ADMIN, "adm:groups"))
+    print("ADMIN groups:", [t.replace("\n", " | ")[:110] for t in texts(sent_to(ADMIN, n))[2:]])
+    # إعلان جديد ينشر في القروبين
+    csteps2 = [msg_update(CS, "🚗 أضف سيارتك"), cb_update(CS, "cac:1"), cb_update(CS, "cam:1"),
+               msg_update(CS, "النترا"), msg_update(CS, "2022"), msg_update(CS, "⏭ تخطي"),
+               cb_update(CS, "cat:0"), cb_update(CS, "cacd:0"), msg_update(CS, "60 ألف"),
+               msg_update(CS, "⏭ تخطي"), msg_update(CS, "⏭ تخطي"), msg_update(CS, "⏭ تخطي"), cb_update(CS, "casub:yes")]
+    for u in csteps2: await feed(u)
+    await feed(cb_update(ADMIN, "cap:3"))
+    a, b = len(sent_to(G1)), len(sent_to(G2))
+    task = asyncio.create_task(services.publish_loop(bot)); await asyncio.sleep(0.5); task.cancel()
+    print("POSTED to G1, G2:", len(sent_to(G1)) - a, len(sent_to(G2)) - b)
+    async with Session() as s:
+        print("msg ids:", (await s.get(Car, 3)).group_message_ids)
+    n = len(log); await feed(cb_update(CS, "cmclose:3"))
+    print("DELETED in:", sorted({m.chat_id for m in log[n:] if isinstance(m, DeleteMessage)}))
+    # فصل القروب الأساسي
+    await feed(cb_update(ADMIN, f"grp:unl:{G1}"))
+    n = len(log); await feed(grp_msg(G1, 72, "اعلان")); print("G1 unlinked, no notice (0):", len(sent_to(G1, n)))
+    async with Session() as s:
+        c4 = await s.get(Car, 3); c4.status = "approved"; c4.publish_requested = True; await s.commit()
+    a, b = len(sent_to(G1)), len(sent_to(G2))
+    task = asyncio.create_task(services.publish_loop(bot)); await asyncio.sleep(0.5); task.cancel()
+    print("AFTER unlink G1, G2:", len(sent_to(G1)) - a, len(sent_to(G2)) - b)
+    # إعلانات قديمة بأرقام رسائل بالصيغة القديمة تنحذف من القروب الأساسي
+    async with Session() as s:
+        old = await s.get(Property, 1); old.group_message_ids = [111, 112]; await s.commit()
+    n = len(log); await services.delete_group_messages(bot, old)
+    print("LEGACY delete:", [(m.chat_id, m.message_id) for m in log[n:] if isinstance(m, DeleteMessage)])
+    # زر «أضف سيارتك» من التنبيه
+    n = len(log); await feed(msg_update(73, "/start add_car"))
+    print("DEEP add_car:", [t[:30].replace("\n", " ") for t in texts(sent_to(73, n))])
+    n = len(log); await feed(msg_update(74, "/start add_re"))
+    print("DEEP add_re:", [t[:30].replace("\n", " ") for t in texts(sent_to(74, n))])
     # إدارة سيارة برقمها والإحصائيات
     await feed(cb_update(ADMIN, "cadm:car")); n = len(log); await feed(msg_update(ADMIN, "1"))
     print("ADMIN car lookup:", [t[:40].replace("\n", " ") for t in texts(sent_to(ADMIN, n))])
