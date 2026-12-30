@@ -33,6 +33,7 @@ from config import (
     INVOICE_EXPIRY_MINUTES,
     CACHE_TTL_SECONDS,
     LINK_CODE_TTL_MINUTES,
+    MULTI_LINK_CODE_TTL_MINUTES,
     PLANS,
     REDEEM_CODE_ALPHABET,
     REDEEM_CODE_LENGTH,
@@ -233,7 +234,10 @@ def _consume_link_code_sync(code: str, chat_id: int, title: str, telegram_user_i
         data = code_snap.to_dict()
         owner_uid = data.get("ownerUid")
         created_at = data.get("createdAt")
-        if created_at is None or utcnow() - created_at > dt.timedelta(minutes=LINK_CODE_TTL_MINUTES):
+        # كود لأكثر من قروب (اشتراك واحد للكل) صالح مدة أطول عشان يلحق يضيف البوت لكل القروبات
+        max_uses = int(data.get("maxUses") or 1)
+        ttl = MULTI_LINK_CODE_TTL_MINUTES if max_uses > 1 else LINK_CODE_TTL_MINUTES
+        if created_at is None or utcnow() - created_at > dt.timedelta(minutes=ttl):
             transaction.delete(code_ref)
             return LINK_EXPIRED, None
 
@@ -268,9 +272,18 @@ def _consume_link_code_sync(code: str, chat_id: int, title: str, telegram_user_i
         }
         if not group_snap.exists:
             group_data.update({"blockedMessages": 0, "memberCount": 0})
+        if max_uses > 1 and data.get("bundleId"):
+            # كل القروبات اللي تنربط بهذا الكود تتشارك الاشتراك
+            group_data["bundleId"] = data["bundleId"]
         transaction.set(group_ref, group_data, merge=True)
-        transaction.delete(code_ref)
-        return LINK_OK, group_data
+        used = [int(x) for x in (data.get("usedGroups") or [])]
+        if chat_id not in used:
+            used.append(chat_id)
+        if max_uses > 1 and len(used) < max_uses:
+            transaction.update(code_ref, {"usedGroups": used})
+        else:
+            transaction.delete(code_ref)
+        return LINK_OK, {**group_data, "codeUsesLeft": max(0, max_uses - len(used)) if max_uses > 1 else 0}
 
     return txn(client.transaction())
 
@@ -278,7 +291,29 @@ def _consume_link_code_sync(code: str, chat_id: int, title: str, telegram_user_i
 async def consume_link_code(code: str, chat_id: int, title: str, telegram_user_id: int) -> tuple[str, Optional[dict]]:
     result = await _run(_consume_link_code_sync, code.strip().upper(), chat_id, title, telegram_user_id)
     _group_cache.pop(chat_id)
+    if result[0] == LINK_OK and (result[1] or {}).get("bundleId"):
+        clear_bundle_cache()
     return result
+
+
+MAX_MULTI_LINK_GROUPS = 10
+
+
+def _make_multi_link_code_sync(code: str, groups: int) -> str:
+    """الأدمن: يخلي كود الربط يشتغل في عدة قروبات، وكلها باشتراك واحد ونفس الإعدادات."""
+    ref = db().collection("linkCodes").document(code)
+    snap = ref.get()
+    if not snap.exists:
+        return "not_found"
+    data = snap.to_dict()
+    if data.get("usedGroups"):
+        return "already_used"
+    groups = max(1, min(MAX_MULTI_LINK_GROUPS, int(groups)))
+    if groups == 1:
+        ref.update({"maxUses": firestore.DELETE_FIELD, "bundleId": firestore.DELETE_FIELD})
+        return "ok"
+    ref.update({"maxUses": groups, "usedGroups": [], "bundleId": data.get("bundleId") or _new_bundle_id()})
+    return "ok"
 
 
 def _get_group_sync(chat_id: int) -> Optional[dict]:

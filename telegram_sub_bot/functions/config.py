@@ -145,6 +145,7 @@ LOGIN_EMAIL_DOMAIN = "users.cloudtg.fyi"  # حسابات اسم المستخدم
 REDEEM_CODE_ALPHABET ="ABCDEFGHJKLMNPQRSTUVWXYZ23456789"  # بدون 0/O/1/I لتفادي اللبس
 REDEEM_CODE_LENGTH = 8               # كود الاشتراك لمن يشتري من البوت مباشرة (يُستخدم مرة واحدة)
 LINK_CODE_TTL_MINUTES = 15           # صلاحية كود ربط القروب
+MULTI_LINK_CODE_TTL_MINUTES = 60     # كود ربط لأكثر من قروب (اشتراك واحد للكل)
 REMINDER_EVERY_MINUTES = 30          # رسالة التذكير داخل القروبات
 WARNING_MESSAGE_AUTO_DELETE_SECONDS = 5   # حذف تنبيه "يجب الاشتراك"
 CACHE_TTL_SECONDS = 60               # كاش محلي داخل نسخة الدالة

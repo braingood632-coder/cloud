@@ -151,9 +151,17 @@ async def link_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
         await refresh_group_stats(context.bot, chat.id)
         expires = group.get("linkExpiresAt")
         until = f"\n⏳ مدة التفعيل: حتى {_fmt_datetime(expires)}" if expires else ""
+        shared = ""
+        if group.get("bundleId"):
+            others = await db.bundle_members(chat.id)
+            if others:
+                shared = "\n🔗 باشتراك واحد مع: " + "، ".join(g.get("title") or str(g["id"]) for g in others)
+            left = group.get("codeUsesLeft") or 0
+            if left:
+                shared += f"\n➕ الكود نفسه يشتغل في {left} قروب ثاني بعد."
         await context.bot.send_message(
             chat.id,
-            "✅ تم ربط القروب بنجاح بحساب «" + html.escape(group.get("ownerName") or "صاحب القروب") + "»." + until + "\n\n"
+            "✅ تم ربط القروب بنجاح بحساب «" + html.escape(group.get("ownerName") or "صاحب القروب") + "»." + until + shared + "\n\n"
             "من الآن: الكتابة هنا للمشتركين فقط. أي عضو غير مشترك تُحذف رسالته ويظهر له زر الاشتراك.",
             reply_markup=_subscribe_keyboard(context.bot.username, chat.id),
         )

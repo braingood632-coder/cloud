@@ -1033,3 +1033,61 @@ async def test_config_js_loads_admin_extension(monkeypatch):
     assert "https://cloud-bot.example.com/ext/bundles-admin.js" in js
     monkeypatch.setenv("API_BASE_URL", app_logic.settings.PUBLIC_BASE_URL)
     assert "bundles-admin" not in await app_logic.config_js({})
+
+
+async def test_multi_group_link_code():
+    """كود ربط واحد لعدد محدد من القروبات، وكلها باشتراك واحد ونفس الإعدادات."""
+    owner = create_owner("multi_owner@example.com", "صاحب عدة قروبات")
+    admin_uid = create_owner("multi_admin@example.com", "أدمن", verified=True)
+    db.db().collection("owners").document(admin_uid).update({"role": "admin"})
+    token = _emulator_sign_in("multi_admin@example.com", "secret123")
+    db.db().collection("linkCodes").document("MULTI234").set({
+        "ownerUid": owner, "createdAt": db.utcnow(), "durationMinutes": 0, "warnDays": 3,
+        "plans": [{"key": "m1", "name": "شهر", "days": 30, "price": 20}],
+    })
+    assert app_logic.admin_bundles_sync(token, {"action": "multi_code", "code": "MULTI234", "groups": 11})[0] == 400
+    assert app_logic.admin_bundles_sync(token, {"action": "multi_code", "code": "NOPE2345", "groups": 3})[1]["error"] == "not_found"
+    assert app_logic.admin_bundles_sync(token, {"action": "multi_code", "code": "multi234", "groups": 3})[0] == 200
+
+    admins = {ADMIN_TG: admin_member(), 999: admin_member()}
+    g1, g2, g3, g4 = -100700001, -100700002, -100700003, -100700004
+    for i, gid in enumerate((g1, g2, g3)):
+        ctx = make_ctx(["MULTI234"], admins)
+        await bot_handlers.link_command(make_update(ADMIN_TG, chat_id=gid), ctx)
+        text = ctx.bot.send_message.call_args.args[1]
+        assert "تم ربط القروب بنجاح" in text
+        if i == 0:
+            assert "يشتغل في 2 قروب" in text
+        if i == 2:
+            assert "باشتراك واحد مع" in text
+        # نفس القروب ما ينحسب مرتين
+        if i == 0:
+            await bot_handlers.link_command(make_update(ADMIN_TG, chat_id=g1), make_ctx(["MULTI234"], admins))
+            assert db.db().collection("linkCodes").document("MULTI234").get().to_dict()["usedGroups"] == [g1]
+    # بعد 3 قروبات الكود انتهى
+    assert not db.db().collection("linkCodes").document("MULTI234").get().exists
+    upd = make_update(ADMIN_TG, chat_id=g4)
+    await bot_handlers.link_command(upd, make_ctx(["MULTI234"], admins))
+    assert "غير صحيح" in upd.effective_message.reply_text.call_args.args[0]
+
+    gs = [db.db().collection("groups").document(str(g)).get().to_dict() for g in (g1, g2, g3)]
+    assert len({g["bundleId"] for g in gs}) == 1
+    assert all(g["plans"][0]["price"] == 20 and g["linkWarnDays"] == 3 and g["ownerUid"] == owner for g in gs)
+    # اشتراك في أي قروب يفتح الثلاثة
+    _make_sub("multi_sub", 70101, g2)
+    db.clear_caches()
+    assert await db.is_user_active(70101, g1) and await db.is_user_active(70101, g3)
+    assert not await db.is_user_active(70102, g1)
+
+    # كود عادي (قروب واحد) يبقى زي ما هو
+    create_code("SINGLE23", owner)
+    await bot_handlers.link_command(make_update(ADMIN_TG, chat_id=g4), make_ctx(["SINGLE23"], admins))
+    assert not db.db().collection("linkCodes").document("SINGLE23").get().exists
+    assert "bundleId" not in db.db().collection("groups").document(str(g4)).get().to_dict()
+
+    # كود متعدد صالح 60 دقيقة (مو 15)
+    db.db().collection("linkCodes").document("LONGER23").set({"ownerUid": owner, "createdAt": db.utcnow() - dt.timedelta(minutes=30)})
+    app_logic.admin_bundles_sync(token, {"action": "multi_code", "code": "LONGER23", "groups": 2})
+    ctx = make_ctx(["LONGER23"], admins)
+    await bot_handlers.link_command(make_update(ADMIN_TG, chat_id=-100700005), ctx)
+    assert "تم ربط القروب بنجاح" in ctx.bot.send_message.call_args.args[1]

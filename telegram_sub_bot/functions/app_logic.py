@@ -279,7 +279,7 @@ async def bot_username() -> str:
     return _cached_username
 
 
-ADMIN_EXT_VERSION = "1"
+ADMIN_EXT_VERSION = "2"
 
 
 async def config_js(emulators: dict) -> str:
@@ -441,6 +441,19 @@ def admin_bundles_sync(id_token: str, payload: dict) -> tuple[int, dict]:
 
     action = str(payload.get("action") or "")
     bundle_id = str(payload.get("bundleId") or "") or None
+    if action == "multi_code":
+        # كود ربط واحد لعدة قروبات (العدد يحدده الأدمن)، وكلها باشتراك واحد
+        code = "".join(ch for ch in str(payload.get("code") or "").upper() if ch.isalnum())[:8]
+        try:
+            groups = int(payload.get("groups"))
+        except (TypeError, ValueError):
+            return 400, {"error": "bad_groups"}
+        if len(code) != 8 or not (1 <= groups <= db.MAX_MULTI_LINK_GROUPS):
+            return 400, {"error": "bad_request"}
+        status = db._make_multi_link_code_sync(code, groups)
+        if status != "ok":
+            return 400, {"error": status}
+        return 200, {"status": "ok", "groups": groups}
     if action == "delete":
         if not bundle_id:
             return 400, {"error": "bad_bundle"}

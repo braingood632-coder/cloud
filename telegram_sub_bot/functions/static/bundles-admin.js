@@ -2,7 +2,7 @@
 // تنرفع مع سيرفر البوت (Render) وتنضاف للوحة الأدمن من /config.js، فما تحتاج إعادة رفع الموقع على Firebase.
 // الفكرة: تختار قروبين أو أكثر، واللي يشترك في أي قروب منها يكتب في الكل باشتراك واحد.
 const SITE = location.origin;
-const [{ $, esc, toast, authErrorMessage }, { CFG, auth, db, onAuthStateChanged, collection, onSnapshot }] = await Promise.all([
+const [{ $, esc, toast, authErrorMessage }, { CFG, auth, db, onAuthStateChanged, collection, onSnapshot, doc }] = await Promise.all([
   import(SITE + "/assets/common.js"),
   import(SITE + "/assets/firebase.js"),
 ]);
@@ -10,6 +10,8 @@ const [{ $, esc, toast, authErrorMessage }, { CFG, auth, db, onAuthStateChanged,
 const ID = "bundles";
 const API = ((window.CLOUD_CONFIG || CFG || {}).apiBase || "").replace(/\/$/, "");
 const state = { groups: [], owners: [], ready: 0, editing: null, picked: new Set(), busy: false };
+// كود ربط لأكثر من قروب (صفحة «ربط قروب»)
+const multi = { want: 1, code: null, groups: 0, used: [], done: false, unsub: null, applied: {} };
 
 // ---------------------------------------------------------------------------
 // زر الصفحة في القائمة الجانبية وقائمة الجوال (لوحة الأدمن تعيد رسم القائمة، فنرجّع الزر كل مرة)
@@ -99,6 +101,7 @@ const ERRORS = {
   need_two: "اختر قروبين على الأقل.",
   not_linked: "واحد من القروبات ما عاد مربوط بالبوت.",
   not_allowed: "الحد الأقصى 20 قروب في الاشتراك المشترك الواحد.",
+  already_used: "هذا الكود انستخدم، ولّد كود جديد.",
 };
 
 // ---------------------------------------------------------------------------
@@ -189,5 +192,94 @@ async function run(payload, okText) {
   }
 }
 
+
+// ---------------------------------------------------------------------------
+// صفحة «ربط قروب»: كود واحد يشتغل في عدد القروبات اللي تختاره، وكلها باشتراك واحد ونفس الإعدادات
+// ---------------------------------------------------------------------------
+const MULTI_CHOICES = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
+const MULTI_TTL_MIN = 60;
+
+function enhanceLink() {
+  if (location.hash.slice(1) !== "link") return;
+  const form = $("#linkForm");
+  if (form && !$("#multiPick")) {
+    const box = document.createElement("div");
+    box.id = "multiPick";
+    box.style.flexBasis = "100%";
+    box.innerHTML = `<span class="field-title">👥 كم قروب تبي تربط بهذا الكود؟ (كلهم باشتراك واحد ونفس المدة والتنبيه والباقات)</span>
+      <div class="chips">${MULTI_CHOICES.map((n) => `<label class="chip"><input type="radio" name="lk_multi" value="${n}" ${n === multi.want ? "checked" : ""}/><span>${n === 1 ? "قروب واحد" : n === 2 ? "قروبين" : n + " قروبات"}</span></label>`).join("")}</div>`;
+    const submit = form.querySelector('button[type="submit"]');
+    form.insertBefore(box, submit);
+    box.querySelectorAll("input").forEach((i) => i.addEventListener("change", () => { multi.want = Number(i.value); }));
+  }
+  const cmd = $("#linkCmd");
+  const code = cmd ? (cmd.textContent.match(/[A-Z0-9]{8}/) || [])[0] : null;
+  if (code && !multi.applied[code]) {
+    multi.applied[code] = "pending";
+    if (multi.want > 1) applyMulti(code, multi.want); else multi.applied[code] = 1;
+  }
+  drawMultiBox();
+}
+
+async function applyMulti(code, groups) {
+  try {
+    await callApi({ action: "multi_code", code, groups });
+    multi.applied[code] = groups;
+    if (multi.unsub) multi.unsub();
+    Object.assign(multi, { code, groups, used: [], done: false, createdAt: Date.now() });
+    multi.unsub = onSnapshot(doc(db, "linkCodes", code), (snap) => {
+      if (snap.exists()) multi.used = snap.data().usedGroups || [];
+      else if (multi.code === code) { multi.done = multi.used.length > 0 || multi.done; multi.used = multi.done ? Array(groups).fill(0) : multi.used; }
+      drawMultiBox();
+    }, (err) => console.error(err));
+    toast(`الكود يشتغل الحين في ${groups} قروبات، وكلهم باشتراك واحد ✅`);
+  } catch (err) {
+    console.error(err);
+    multi.applied[code] = "failed";
+    toast("ما قدرت أخلي الكود لأكثر من قروب، ولّد كود جديد وحاول مرة ثانية");
+  }
+  drawMultiBox();
+}
+
+function drawMultiBox() {
+  if (location.hash.slice(1) !== "link") return;
+  const panel = $("#linkPanel");
+  if (!panel) return;
+  let box = $("#multiBox");
+  const active = multi.code && (Date.now() - multi.createdAt) < MULTI_TTL_MIN * 60 * 1000;
+  // صندوق الكود العادي يختفي بعد أول قروب، فنخفيه ونعرض صندوقنا اللي يبقى لين تكمل كل القروبات
+  panel.querySelectorAll(".link-box").forEach((el) => { el.style.display = active ? "none" : ""; });
+  if (!active) { box?.remove(); return; }
+  if (!box) {
+    box = document.createElement("div");
+    box.id = "multiBox";
+    box.className = "link-box";
+    panel.appendChild(box);
+  }
+  const bot = CFG.botUsername;
+  const usedCount = multi.done ? multi.groups : multi.used.length;
+  const titles = multi.used.map((id) => titleOf(state.groups.find((g) => String(g.id) === String(id)) || { id })).filter((t) => t && t !== "0");
+  const html = multi.done || usedCount >= multi.groups
+    ? `<div class="alert alert-ok">✅ انربطت كل القروبات (${multi.groups}) بكود واحد، وكلهم باشتراك واحد.</div>`
+    : `<div class="panel-head"><h2>🔗 كود واحد لـ ${multi.groups} قروبات باشتراك واحد</h2><span class="muted">انربط ${usedCount} من ${multi.groups}</span></div>
+      <div style="display:flex;gap:12px;align-items:center;flex-wrap:wrap"><span class="code ltr" dir="ltr" style="user-select:all">/link ${esc(multi.code)}</span>
+      <button class="btn btn-outline btn-sm" type="button" id="multiCopy">نسخ الأمر</button></div>
+      <ol class="link-steps">
+        <li>في كل قروب: ${bot ? `<a class="btn btn-primary btn-sm" target="_blank" rel="noopener" href="https://t.me/${encodeURIComponent(bot)}?startgroup=${esc(multi.code)}&admin=delete_messages+pin_messages">➕ أضف البوت إلى القروب</a>` : ""} أو أرسل داخله <code>/link ${esc(multi.code)}</code></li>
+        <li>نفس الكود يشتغل في ${multi.groups} قروبات بالضبط، وخلال ${MULTI_TTL_MIN} دقيقة.</li>
+        ${titles.length ? `<li>انربط: ${esc(titles.join("، "))}</li>` : ""}
+      </ol>`;
+  if (box.dataset.html !== html) {
+    box.dataset.html = html;
+    box.innerHTML = html;
+    $("#multiCopy")?.addEventListener("click", () => navigator.clipboard?.writeText(`/link ${multi.code}`).then(() => toast("تم نسخ الأمر")));
+  }
+}
+
+const mainEl = $("#main");
+if (mainEl) new MutationObserver(enhanceLink).observe(mainEl, { childList: true });
+window.addEventListener("hashchange", enhanceLink);
+
 fixAll();
 if (isMine()) draw();
+enhanceLink();
