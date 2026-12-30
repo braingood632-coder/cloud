@@ -851,3 +851,185 @@ async def test_notice_rules():
     assert _client_write(admin, "notices/x1", {"deleted": B(True)}, mask=["deleted"]) == 200
     d = db.db().collection("notices").document("x1").get().to_dict()
     assert d["text"] == "معدّل" and d["everyHours"] == 48 and d["groups"] == ["-100777"] and d["deleted"] is True
+
+
+# ---------------------------------------------------------------------------
+# الاشتراك المشترك: اشتراك واحد يفتح أكثر من قروب
+# ---------------------------------------------------------------------------
+
+def _make_group(chat_id, owner_uid, title):
+    db.db().collection("groups").document(str(chat_id)).set({
+        "chatId": chat_id, "ownerUid": owner_uid, "ownerName": "x", "title": title,
+        "active": True, "remindersEnabled": True, "linkedAt": db.utcnow(),
+    })
+
+
+def _make_sub(sub_id, user_id, group_id, days=30, ads=None):
+    now = db.utcnow()
+    data = {"telegramUserId": user_id, "groupId": group_id, "status": "active", "planKey": "plan_3m",
+            "planName": "باقة", "startDate": now, "paidAt": now, "ownerUid": "o", "groupTitle": "t"}
+    if ads:
+        data.update({"planAds": ads, "adsLeft": ads, "endDate": None})
+    else:
+        data["endDate"] = now + dt.timedelta(days=days)
+    db.db().collection("subscriptions").document(sub_id).set(data)
+
+
+async def test_shared_subscription(monkeypatch):
+    owner = create_owner("bundle@example.com", "صاحب القروبات")
+    other = create_owner("bundle2@example.com", "شخص ثاني")
+    g1, g2, g3, g4, g5 = -100500001, -100500002, -100500003, -100500004, -100500005
+    for gid, title in ((g1, "قروب 1"), (g2, "قروب 2"), (g3, "قروب 3"), (g4, "قروب 4")):
+        _make_group(gid, owner, title)
+    _make_group(g5, other, "قروب لحساب ثاني")
+    user = 70001
+    _make_sub("bundle_sub_1", user, g1, days=10)
+
+    # قبل الربط: الاشتراك يفتح قروبه بس
+    assert await db.is_user_active(user, g1)
+    assert not await db.is_user_active(user, g2)
+
+    admins = {ADMIN_TG: admin_member(), 999: admin_member()}
+
+    # /share في القروب الأول -> كود
+    upd = make_update(ADMIN_TG, chat_id=g1)
+    await bot_handlers.share_command(upd, make_ctx([], admins))
+    text = upd.effective_message.reply_text.call_args.args[0]
+    code = text.split("/share ")[1].split()[0]
+    assert len(code) == 6
+
+    # عضو عادي ما يقدر يستخدم الأوامر
+    upd = make_update(MEMBER_TG, chat_id=g2)
+    await bot_handlers.share_command(upd, make_ctx([code], admins))
+    upd.effective_message.reply_text.assert_not_awaited()
+    assert not await db.is_user_active(user, g2)
+
+    # شخص ثاني (مشرف) ما يقدر يستخدم كود غيره
+    other_admin = {555: admin_member(), 999: admin_member()}
+    upd = make_update(555, chat_id=g2)
+    await bot_handlers.share_command(upd, make_ctx([code], other_admin))
+    assert "نفس الشخص" in upd.effective_message.reply_text.call_args.args[0]
+
+    # نفس القروب
+    upd = make_update(ADMIN_TG, chat_id=g1)
+    await bot_handlers.share_command(upd, make_ctx([code], admins))
+    assert "نفس القروب" in upd.effective_message.reply_text.call_args.args[0]
+
+    # قروب لحساب ثاني: مرفوض
+    upd = make_update(ADMIN_TG, chat_id=g5)
+    await bot_handlers.share_command(upd, make_ctx([code], admins))
+    assert "حسابين مختلفين" in upd.effective_message.reply_text.call_args.args[0]
+
+    # /share الكود في القروب الثاني -> اشتراك واحد للقروبين
+    upd = make_update(ADMIN_TG, chat_id=g2)
+    ctx = make_ctx([code.lower()], admins)
+    await bot_handlers.share_command(upd, ctx)
+    assert "تم ربط الاشتراك" in ctx.bot.send_message.call_args.args[1]
+    assert await db.is_user_active(user, g2)
+    assert not await db.is_user_active(user, g3)
+    b = db.db().collection("groups").document(str(g1)).get().to_dict()["bundleId"]
+    assert db.db().collection("groups").document(str(g2)).get().to_dict()["bundleId"] == b
+    # الكود ما يُستخدم مرتين
+    upd = make_update(ADMIN_TG, chat_id=g3)
+    await bot_handlers.share_command(upd, make_ctx([code], admins))
+    assert "غير صحيح" in upd.effective_message.reply_text.call_args.args[0]
+
+    # قروب ثالث بنفس الطريقة (من القروب الثاني)
+    upd = make_update(ADMIN_TG, chat_id=g2)
+    await bot_handlers.share_command(upd, make_ctx([], admins))
+    code2 = upd.effective_message.reply_text.call_args.args[0].split("/share ")[1].split()[0]
+    assert "قروب 1" in upd.effective_message.reply_text.call_args.args[0]
+    await bot_handlers.share_command(make_update(ADMIN_TG, chat_id=g3), make_ctx([code2], admins))
+    db.clear_caches()
+    assert await db.is_user_active(user, g3)
+    assert sorted(await db.bundle_group_ids(g3)) == sorted([g1, g2, g3])
+
+    # حماية القروب: المشترك في القروب 1 يكتب في القروب 3، وغير المشترك تنحذف رسالته
+    upd = make_update(user, chat_id=g3)
+    await bot_handlers.guard_group_messages(upd, make_ctx(members=admins))
+    upd.effective_message.delete.assert_not_awaited()
+    upd = make_update(70002, chat_id=g3)
+    await bot_handlers.guard_group_messages(upd, make_ctx(members=admins))
+    upd.effective_message.delete.assert_awaited_once()
+
+    # التجديد في قروب ثاني يكمّل من نهاية الاشتراك المشترك
+    end_before = await db.get_active_end_date(user, g1)
+    db.db().collection("subscriptions").document("bundle_inv_2").set({
+        "invoiceId": "bundle_inv_2", "telegramUserId": user, "groupId": g2, "planKey": "plan_3m",
+        "planName": "3 أشهر", "planDays": 90, "amount": 50, "status": "pending", "createdAt": db.utcnow(),
+    })
+    status, data = await db.activate_subscription("bundle_inv_2")
+    assert status == "ok"
+    assert abs((data["startDate"] - end_before).total_seconds()) < 2
+
+    # /mysubs يوضح القروبات اللي يشملها
+    upd = make_update(user, chat_type=ChatType.PRIVATE, chat_id=user)
+    await bot_handlers.mysubs_command(upd, make_ctx())
+    assert "يشمل بعد" in upd.effective_message.reply_text.call_args.args[0]
+
+    # باقة إعلانات مشتركة: إعلان من القروب 1 ينخصم وهو يكتب في القروب 3
+    _make_sub("bundle_ads", 70003, g1, ads=2)
+    assert (await db.consume_ad(70003, g3)) == (True, 1)
+    assert (await db.consume_ad(70003, g2)) == (True, 0)
+    assert (await db.consume_ad(70003, g3)) == (False, 0)
+
+    # /unshare: القروب 3 ينفصل، والباقي يبقون مربوطين
+    upd = make_update(ADMIN_TG, chat_id=g3)
+    await bot_handlers.unshare_command(upd, make_ctx([], admins))
+    assert "فصلت" in upd.effective_message.reply_text.call_args.args[0]
+    assert not await db.is_user_active(user, g3)
+    assert await db.is_user_active(user, g2)
+    # لما يبقى قروبين وينفصل واحد، ينفك الربط كله
+    await bot_handlers.unshare_command(make_update(ADMIN_TG, chat_id=g2), make_ctx([], admins))
+    assert "bundleId" not in db.db().collection("groups").document(str(g1)).get().to_dict()
+    assert await db.bundle_group_ids(g1) == [g1]
+
+    # --- من الموقع (لوحة الأدمن): حفظ ربط بالضبط، نقل قروب من ربط لربط، والحذف ---
+    status, b1 = await db.save_bundle(None, [g1, g2, g3, g4])
+    assert status == db.SHARE_OK and sorted(await db.bundle_group_ids(g4)) == sorted([g1, g2, g3, g4])
+    status, b1 = await db.save_bundle(b1, [g1, g2])
+    assert status == db.SHARE_OK
+    assert await db.bundle_group_ids(g3) == [g3]
+    assert sorted(await db.bundle_group_ids(g2)) == sorted([g1, g2])
+    assert "bundleId" not in db.db().collection("groups").document(str(g3)).get().to_dict()
+    status, b2 = await db.save_bundle(None, [g3, g4])
+    # نقل القروب 2 للربط الثاني: الربط الأول يبقى فيه قروب واحد فينفك
+    status, b2 = await db.save_bundle(b2, [g2, g3, g4])
+    assert "bundleId" not in db.db().collection("groups").document(str(g1)).get().to_dict()
+    assert sorted(await db.bundle_group_ids(g2)) == sorted([g2, g3, g4])
+    status, _ = await db.save_bundle(b2, [])
+    assert status == db.SHARE_OK
+    for gid in (g2, g3, g4):
+        assert "bundleId" not in db.db().collection("groups").document(str(gid)).get().to_dict()
+    assert (await db.save_bundle(None, [g1, -999]))[0] == db.SHARE_NOT_LINKED
+
+
+async def test_admin_bundles_api():
+    from firebase_admin import auth as fb_auth
+
+    owner = create_owner("bapi_owner@example.com", "صاحب")
+    g1, g2 = -100600001, -100600002
+    _make_group(g1, owner, "أ")
+    _make_group(g2, owner, "ب")
+    admin_uid = create_owner("bapi_admin@example.com", "أدمن", verified=True)
+    db.db().collection("owners").document(admin_uid).update({"role": "admin"})
+    admin_token = _emulator_sign_in("bapi_admin@example.com", "secret123")
+    owner_token = _emulator_sign_in("bapi_owner@example.com", "secret123")
+
+    assert app_logic.admin_bundles_sync("bad", {"action": "save"})[0] == 401
+    assert app_logic.admin_bundles_sync(owner_token, {"action": "save", "groupIds": [g1, g2]})[0] == 403
+    assert app_logic.admin_bundles_sync(admin_token, {"action": "save", "groupIds": [g1]})[1]["error"] == "need_two"
+    status, body = app_logic.admin_bundles_sync(admin_token, {"action": "save", "groupIds": [str(g1), str(g2)]})
+    assert status == 200 and body["bundleId"]
+    assert db.db().collection("groups").document(str(g2)).get().to_dict()["bundleId"] == body["bundleId"]
+    status, _ = app_logic.admin_bundles_sync(admin_token, {"action": "delete", "bundleId": body["bundleId"]})
+    assert status == 200
+    assert "bundleId" not in db.db().collection("groups").document(str(g1)).get().to_dict()
+
+
+async def test_config_js_loads_admin_extension(monkeypatch):
+    monkeypatch.setenv("API_BASE_URL", "https://cloud-bot.example.com")
+    js = await app_logic.config_js({})
+    assert "https://cloud-bot.example.com/ext/bundles-admin.js" in js
+    monkeypatch.setenv("API_BASE_URL", app_logic.settings.PUBLIC_BASE_URL)
+    assert "bundles-admin" not in await app_logic.config_js({})

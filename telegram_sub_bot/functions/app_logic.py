@@ -279,6 +279,9 @@ async def bot_username() -> str:
     return _cached_username
 
 
+ADMIN_EXT_VERSION = "1"
+
+
 async def config_js(emulators: dict) -> str:
     cfg = {
         # إعدادات Firebase للويب تُجلب تلقائياً من /__/firebase/init.json على Firebase Hosting
@@ -294,7 +297,17 @@ async def config_js(emulators: dict) -> str:
         "plans": PLANS,
         "loginDomain": LOGIN_EMAIL_DOMAIN,
     }
-    return "window.CLOUD_CONFIG = " + json.dumps(cfg, ensure_ascii=False) + ";"
+    js = "window.CLOUD_CONFIG = " + json.dumps(cfg, ensure_ascii=False) + ";"
+    # إضافات لوحة الأدمن اللي تنرفع مع السيرفر (بدون إعادة رفع الموقع على Firebase):
+    # صفحة «الاشتراك المشترك» تنضاف للوحة الأدمن فقط
+    if settings.API_BASE_URL and settings.API_BASE_URL != settings.PUBLIC_BASE_URL:
+        ext = settings.API_BASE_URL.rstrip("/") + "/ext/bundles-admin.js?v=" + ADMIN_EXT_VERSION
+        js += (
+            "\n(function(){if(!/\\/admin(\\.html)?$/.test(location.pathname))return;"
+            "var s=document.createElement('script');s.type='module';s.src=" + json.dumps(ext) + ";"
+            "document.head.appendChild(s);})();"
+        )
+    return js
 
 
 async def claim_admin(id_token: str) -> tuple[int, dict]:
@@ -398,6 +411,54 @@ def admin_users_sync(id_token: str, payload: dict) -> tuple[int, dict]:
         return 200, {"status": "ok"}
 
     return 400, {"error": "bad_action"}
+
+
+def _admin_uid(id_token: str) -> Optional[str]:
+    from firebase_admin import auth as fb_auth
+
+    db.init_firebase()
+    try:
+        decoded = fb_auth.verify_id_token(id_token)
+    except Exception:
+        return None
+    me = db.db().collection("owners").document(decoded["uid"]).get()
+    if not me.exists or me.to_dict().get("role") != "admin":
+        return ""
+    return decoded["uid"]
+
+
+def admin_bundles_sync(id_token: str, payload: dict) -> tuple[int, dict]:
+    """
+    الأدمن فقط: الاشتراك المشترك بين القروبات (اللي يشترك في قروب يكتب في كل قروبات نفس الربط).
+    save: {bundleId (اختياري), groupIds: [...]} يخلي الربط فيه هذي القروبات بالضبط.
+    delete: {bundleId} يفصل كل قروباته.
+    """
+    uid = _admin_uid(id_token)
+    if uid is None:
+        return 401, {"error": "invalid token"}
+    if not uid:
+        return 403, {"error": "admin only"}
+
+    action = str(payload.get("action") or "")
+    bundle_id = str(payload.get("bundleId") or "") or None
+    if action == "delete":
+        if not bundle_id:
+            return 400, {"error": "bad_bundle"}
+        status, _ = db._save_bundle_sync(bundle_id, [])
+    elif action == "save":
+        try:
+            ids = [int(x) for x in (payload.get("groupIds") or [])]
+        except (TypeError, ValueError):
+            return 400, {"error": "bad_groups"}
+        if len(ids) < 2 and not bundle_id:
+            return 400, {"error": "need_two"}
+        status, bundle_id = db._save_bundle_sync(bundle_id, ids)
+    else:
+        return 400, {"error": "bad_action"}
+    db.clear_bundle_cache()
+    if status != db.SHARE_OK:
+        return 400, {"error": status}
+    return 200, {"status": "ok", "bundleId": bundle_id}
 
 
 # ---------------------------------------------------------------------------

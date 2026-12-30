@@ -248,6 +248,39 @@ async def admin_users(req: Request) -> Response:
     return _cors(JSONResponse(body, status_code=status))
 
 
+async def admin_bundles(req: Request) -> Response:
+    """الأدمن: الاشتراك المشترك بين القروبات (يستخدمها لوحة الأدمن في الموقع)."""
+    if req.method == "OPTIONS":
+        return _cors(Response(status_code=204))
+    auth_header = req.headers.get("Authorization", "")
+    if not auth_header.startswith("Bearer "):
+        return _cors(JSONResponse({"error": "bad request"}, status_code=400))
+    try:
+        payload = await req.json()
+    except Exception:
+        payload = None
+    if not isinstance(payload, dict):
+        return _cors(JSONResponse({"error": "invalid json"}, status_code=400))
+    status, body = await asyncio.to_thread(app_logic.admin_bundles_sync, auth_header[7:], payload)
+    return _cors(JSONResponse(body, status_code=status))
+
+
+_EXT_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
+
+
+async def admin_extension(req: Request) -> Response:
+    """إضافات لوحة الأدمن (تنحمّل من /config.js داخل صفحة الأدمن في الموقع)."""
+    name = req.path_params["name"]
+    if name not in ("bundles-admin",):
+        return PlainTextResponse("not found", status_code=404)
+    with open(os.path.join(_EXT_DIR, name + ".js"), encoding="utf-8") as f:
+        body = f.read()
+    return Response(body, media_type="text/javascript; charset=utf-8", headers={
+        "Access-Control-Allow-Origin": "*",
+        "Cache-Control": "no-cache",
+    })
+
+
 async def subscription_dates(req: Request) -> Response:
     """ملفات عامة للتحميل بضغطة: تواريخ انتهاء/بداية الاشتراكات (بدون أسماء أو أي بيانات شخصية)."""
     name = req.path_params["kind"]
@@ -299,6 +332,8 @@ app = Starlette(
         Route("/api/claim-admin", claim_admin, methods=["POST", "OPTIONS"]),
         Route("/api/setup-webhook", setup_webhook),
         Route("/api/admin/users", admin_users, methods=["POST", "OPTIONS"]),
+        Route("/api/admin/bundles", admin_bundles, methods=["POST", "OPTIONS"]),
+        Route("/ext/{name:str}.js", admin_extension, methods=["GET"]),
         Route("/files/{kind:str}.json", subscription_dates, methods=["GET"]),
         Route("/pay", pay_page, methods=["GET"]),
         Route("/api/pay", pay_api, methods=["POST"]),

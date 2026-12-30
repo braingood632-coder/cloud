@@ -117,11 +117,13 @@ class _TTLCache:
 
 _group_cache = _TTLCache(CACHE_TTL_SECONDS)
 _active_cache = _TTLCache(CACHE_TTL_SECONDS)
+_bundle_cache = _TTLCache(CACHE_TTL_SECONDS)  # القروبات المشتركة في نفس الاشتراك
 
 
 def clear_caches() -> None:
     _group_cache.clear()
     _active_cache.clear()
+    _bundle_cache.clear()
 
 
 # ---------------------------------------------------------------------------
@@ -419,19 +421,261 @@ async def migrate_group(old_chat_id: int, new_chat_id: int) -> None:
     _active_cache.clear()
 
 
+
+# ---------------------------------------------------------------------------
+# الاشتراك المشترك: قروبات مربوطة ببعض باشتراك واحد
+# groups/{chatId}.bundleId: كل القروبات اللي لها نفس bundleId تتشارك الاشتراكات،
+# فالعضو اللي اشترك في أي قروب منها يكتب في الباقي بدون اشتراك ثاني.
+# ---------------------------------------------------------------------------
+
+
+SHARE_OK = "ok"
+SHARE_INVALID = "invalid"
+SHARE_EXPIRED = "expired"
+SHARE_SAME = "same"
+SHARE_OTHER_OWNER = "other_owner"
+SHARE_NOT_LINKED = "not_linked"
+SHARE_NOT_ALLOWED = "not_allowed"
+MAX_BUNDLE_GROUPS = 20
+
+
+def _new_bundle_id() -> str:
+    return "b" + secrets.token_hex(6)
+
+
+def _bundle_members_sync(bundle_id: str) -> list[dict]:
+    docs = db().collection("groups").where(filter=FieldFilter("bundleId", "==", bundle_id)).stream()
+    return [d.to_dict() | {"id": d.id} for d in docs]
+
+
+def _bundle_group_ids_sync(group_id: int) -> list[int]:
+    """كل القروبات اللي تتشارك الاشتراك مع هذا القروب (هو أولهم). بدون ربط مشترك = [هو بس]."""
+    group_id = int(group_id)
+    cached, hit = _bundle_cache.get(group_id)
+    if hit:
+        return cached
+    snap = db().collection("groups").document(str(group_id)).get()
+    bundle_id = (snap.to_dict() or {}).get("bundleId") if snap.exists else None
+    ids = [group_id]
+    if bundle_id:
+        for g in _bundle_members_sync(bundle_id):
+            try:
+                gid = int(g.get("chatId") or g["id"])
+            except (TypeError, ValueError):
+                continue
+            if gid not in ids:
+                ids.append(gid)
+    _bundle_cache.set(group_id, ids)
+    return ids
+
+
+async def bundle_group_ids(group_id: int) -> list[int]:
+    return await _run(_bundle_group_ids_sync, group_id)
+
+
+async def bundle_members(group_id: int) -> list[dict]:
+    """بيانات القروبات المشتركة مع هذا القروب (بدونه)."""
+    def _sync():
+        snap = db().collection("groups").document(str(int(group_id))).get()
+        bundle_id = (snap.to_dict() or {}).get("bundleId") if snap.exists else None
+        if not bundle_id:
+            return []
+        return [g for g in _bundle_members_sync(bundle_id) if str(g["id"]) != str(int(group_id))]
+
+    return await _run(_sync)
+
+
+def clear_bundle_cache() -> None:
+    _bundle_cache.clear()
+    _active_cache.clear()
+    _group_cache.clear()
+
+
+def _set_bundle_sync(group_ids: list[int]) -> tuple[str, Optional[str]]:
+    """
+    يجمع القروبات في ربط مشترك واحد. لو أحدها داخل ربط مشترك من قبل، ينضم الباقي له
+    (وأي ربط ثاني يندمج فيه). يرجع (SHARE_OK, bundleId) أو (خطأ, None).
+    """
+    client = db()
+    ids = []
+    for gid in group_ids:
+        gid = int(gid)
+        if gid not in ids:
+            ids.append(gid)
+    if len(ids) < 2:
+        return SHARE_SAME, None
+    snaps = {gid: client.collection("groups").document(str(gid)).get() for gid in ids}
+    if any(not s.exists for s in snaps.values()):
+        return SHARE_NOT_LINKED, None
+    existing = [s.to_dict().get("bundleId") for s in snaps.values() if s.to_dict().get("bundleId")]
+    bundle_id = existing[0] if existing else _new_bundle_id()
+    # كل أعضاء الروابط القديمة ينضمون للربط الجديد
+    to_update = set(ids)
+    for old in set(existing):
+        for g in _bundle_members_sync(old):
+            to_update.add(int(g.get("chatId") or g["id"]))
+    if len(to_update) > MAX_BUNDLE_GROUPS:
+        return SHARE_NOT_ALLOWED, None
+    now = utcnow()
+    batch = client.batch()
+    for gid in to_update:
+        batch.update(client.collection("groups").document(str(gid)), {"bundleId": bundle_id, "updatedAt": now})
+    batch.commit()
+    return SHARE_OK, bundle_id
+
+
+async def set_bundle(group_ids: list[int]) -> tuple[str, Optional[str]]:
+    result = await _run(_set_bundle_sync, group_ids)
+    clear_bundle_cache()
+    return result
+
+
+def _leave_bundle_sync(group_id: int) -> bool:
+    """يفصل القروب عن الاشتراك المشترك. لو بقى قروب واحد بس في الربط، ينفصل هو بعد."""
+    client = db()
+    ref = client.collection("groups").document(str(int(group_id)))
+    snap = ref.get()
+    bundle_id = (snap.to_dict() or {}).get("bundleId") if snap.exists else None
+    if not bundle_id:
+        return False
+    now = utcnow()
+    ref.update({"bundleId": firestore.DELETE_FIELD, "updatedAt": now})
+    rest = [g for g in _bundle_members_sync(bundle_id) if str(g["id"]) != str(int(group_id))]
+    if len(rest) == 1:
+        client.collection("groups").document(str(rest[0]["id"])).update(
+            {"bundleId": firestore.DELETE_FIELD, "updatedAt": now})
+    return True
+
+
+async def leave_bundle(group_id: int) -> bool:
+    result = await _run(_leave_bundle_sync, group_id)
+    clear_bundle_cache()
+    return result
+
+
+def _save_bundle_sync(bundle_id: Optional[str], group_ids: list[int]) -> tuple[str, Optional[str]]:
+    """
+    من لوحة الأدمن: يخلي الربط المشترك فيه هذي القروبات بالضبط.
+    القروب اللي انشال من القائمة ينفصل، واللي كان في ربط ثاني ينتقل لهذا.
+    أقل من قروبين = يُلغى الربط كله.
+    """
+    client = db()
+    ids = []
+    for gid in group_ids or []:
+        gid = int(gid)
+        if gid not in ids:
+            ids.append(gid)
+    if len(ids) > MAX_BUNDLE_GROUPS:
+        return SHARE_NOT_ALLOWED, None
+    for gid in ids:
+        if not client.collection("groups").document(str(gid)).get().exists:
+            return SHARE_NOT_LINKED, None
+    bundle_id = bundle_id or _new_bundle_id()
+    if not bundle_id.isalnum() or len(bundle_id) > 40:
+        return SHARE_INVALID, None
+    now = utcnow()
+    batch = client.batch()
+    keep = set(ids) if len(ids) >= 2 else set()
+    touched_bundles = set()
+    for g in _bundle_members_sync(bundle_id):
+        gid = int(g.get("chatId") or g["id"])
+        if gid not in keep:
+            batch.update(client.collection("groups").document(g["id"]), {"bundleId": firestore.DELETE_FIELD, "updatedAt": now})
+    for gid in keep:
+        snap = client.collection("groups").document(str(gid)).get()
+        old = (snap.to_dict() or {}).get("bundleId")
+        if old and old != bundle_id:
+            touched_bundles.add(old)
+        batch.update(snap.reference, {"bundleId": bundle_id, "updatedAt": now})
+    batch.commit()
+    # ربط قديم بقى فيه قروب واحد بس بعد النقل: ينفصل هو بعد
+    for old in touched_bundles:
+        rest = _bundle_members_sync(old)
+        if len(rest) == 1:
+            client.collection("groups").document(rest[0]["id"]).update({"bundleId": firestore.DELETE_FIELD, "updatedAt": now})
+    return SHARE_OK, (bundle_id if keep else None)
+
+
+async def save_bundle(bundle_id: Optional[str], group_ids: list[int]) -> tuple[str, Optional[str]]:
+    result = await _run(_save_bundle_sync, bundle_id, group_ids)
+    clear_bundle_cache()
+    return result
+
+
+async def create_share_code(group_id: int, telegram_user_id: int, owner_uid: str) -> str:
+    """كود مؤقت لربط قروب ثاني بنفس الاشتراك: يُكتب /share الكود داخل القروب الثاني."""
+    code = "".join(secrets.choice(REDEEM_CODE_ALPHABET) for _ in range(6))
+
+    def _sync():
+        db().collection("shareCodes").document(code).set({
+            "groupId": int(group_id), "createdBy": int(telegram_user_id),
+            "ownerUid": owner_uid or "", "createdAt": utcnow(),
+        })
+
+    await _run(_sync)
+    return code
+
+
+async def use_share_code(code: str, group_id: int, telegram_user_id: int, owner_uid: str,
+                         is_platform_owner: bool) -> tuple[str, Optional[dict]]:
+    """
+    يربط القروب الحالي بالقروب اللي ولّد الكود. شروط الأمان:
+    نفس الشخص اللي ولّد الكود، وخلال مدة الكود، والقروبين لنفس صاحب الحساب (إلا مالك المنصة).
+    """
+    code = normalize_redeem_code(code)
+
+    def _sync():
+        ref = db().collection("shareCodes").document(code)
+        snap = ref.get()
+        if not snap.exists:
+            return SHARE_INVALID, None
+        data = snap.to_dict()
+        created = data.get("createdAt")
+        if created is None or utcnow() - created > dt.timedelta(minutes=LINK_CODE_TTL_MINUTES):
+            ref.delete()
+            return SHARE_EXPIRED, None
+        if int(data.get("createdBy") or 0) != int(telegram_user_id) and not is_platform_owner:
+            return SHARE_NOT_ALLOWED, None
+        if int(data.get("groupId") or 0) == int(group_id):
+            return SHARE_SAME, None
+        if not is_platform_owner and (data.get("ownerUid") or "") != (owner_uid or ""):
+            return SHARE_OTHER_OWNER, None
+        ref.delete()
+        return SHARE_OK, data
+
+    status, data = await _run(_sync)
+    if status != SHARE_OK:
+        return status, None
+    status, bundle_id = await set_bundle([int(data["groupId"]), int(group_id)])
+    return status, ({"bundleId": bundle_id, "fromGroupId": int(data["groupId"])} if status == SHARE_OK else None)
+
+
 # ---------------------------------------------------------------------------
 # الاشتراكات
 # ---------------------------------------------------------------------------
 
+def _active_subs_sync(telegram_user_id: int, group_id: int) -> list:
+    """اشتراكات العضو النشطة في هذا القروب، أو في أي قروب يتشارك معه الاشتراك."""
+    ids = _bundle_group_ids_sync(group_id)
+    query = db().collection("subscriptions").where(filter=FieldFilter("telegramUserId", "==", telegram_user_id))
+    if len(ids) == 1:
+        query = query.where(filter=FieldFilter("groupId", "==", ids[0]))
+    docs = query.where(filter=FieldFilter("status", "==", "active")).stream()
+    if len(ids) == 1:
+        return list(docs)
+    allowed = {int(i) for i in ids}
+    out = []
+    for d in docs:
+        try:
+            if int(d.to_dict().get("groupId") or 0) in allowed:
+                out.append(d)
+        except (TypeError, ValueError):
+            continue
+    return out
+
+
 def _active_end_date_sync(telegram_user_id: int, group_id: int) -> Optional[dt.datetime]:
-    docs = (
-        db()
-        .collection("subscriptions")
-        .where(filter=FieldFilter("telegramUserId", "==", telegram_user_id))
-        .where(filter=FieldFilter("groupId", "==", group_id))
-        .where(filter=FieldFilter("status", "==", "active"))
-        .stream()
-    )
+    docs = _active_subs_sync(telegram_user_id, group_id)
     now = utcnow()
     best = None
     for d in docs:
@@ -460,14 +704,7 @@ async def is_user_active(telegram_user_id: int, group_id: int) -> bool:
 
 
 def _ad_subs_sync(telegram_user_id: int, group_id: int) -> list:
-    docs = (
-        db()
-        .collection("subscriptions")
-        .where(filter=FieldFilter("telegramUserId", "==", telegram_user_id))
-        .where(filter=FieldFilter("groupId", "==", group_id))
-        .where(filter=FieldFilter("status", "==", "active"))
-        .stream()
-    )
+    docs = _active_subs_sync(telegram_user_id, group_id)
     subs = [d for d in docs if (d.to_dict().get("planAds") or 0) > 0 and (d.to_dict().get("adsLeft") or 0) > 0]
     return sorted(subs, key=lambda d: d.to_dict().get("paidAt") or d.to_dict().get("startDate") or utcnow())
 
@@ -611,8 +848,9 @@ async def expire_outdated_subscriptions() -> list[dict]:
         return expired
 
     expired = await _run(_sync)
-    for data in expired:
-        _active_cache.pop((data["telegramUserId"], data["groupId"]))
+    if expired:
+        # الاشتراك المنتهي ممكن يكون مخزّن «مشترك» في كاش قروبات الاشتراك المشترك
+        _active_cache.clear()
     return expired
 
 

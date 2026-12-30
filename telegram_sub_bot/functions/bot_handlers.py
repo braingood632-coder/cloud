@@ -169,6 +169,102 @@ async def link_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
 
 
 # ---------------------------------------------------------------------------
+# 1ب) الاشتراك المشترك: /share يربط قروبين (أو أكثر) باشتراك واحد
+#   في القروب الأول: /share  -> البوت يعطيك كود
+#   في القروب الثاني: /share الكود  -> القروبين صاروا باشتراك واحد (وتقدر تضيف ثالث ورابع بنفس الطريقة)
+#   /unshare داخل القروب يفصله عن الاشتراك المشترك
+# ---------------------------------------------------------------------------
+
+async def _can_manage_share(context: ContextTypes.DEFAULT_TYPE, chat_id: int, user_id: int) -> bool:
+    if settings.OWNER_TELEGRAM_ID and user_id == settings.OWNER_TELEGRAM_ID:
+        return True
+    try:
+        member = await context.bot.get_chat_member(chat_id, user_id)
+    except TelegramError:
+        return False
+    return member.status in ADMIN_STATUSES
+
+
+def _titles(groups: list[dict]) -> str:
+    return "\n".join(f"• {g.get('title') or g.get('id')}" for g in groups)
+
+
+async def share_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    chat = update.effective_chat
+    user = update.effective_user
+    message = update.effective_message
+    if chat is None or user is None or message is None:
+        return
+    if chat.type == ChatType.PRIVATE:
+        await message.reply_text(
+            "🔗 ربط القروبات باشتراك واحد:\n"
+            "1) اكتب /share داخل القروب الأول، ويعطيك البوت كود.\n"
+            "2) اكتب /share الكود داخل القروب الثاني.\n"
+            "بعدها اللي يشترك في أي قروب منهم يكتب في الكل. وتقدر تضيف قروب ثالث ورابع بنفس الطريقة.\n"
+            "لفصل قروب: اكتب /unshare داخله."
+        )
+        return
+
+    group = await db.get_linked_group(chat.id)
+    if group is None:
+        return  # القروب غير مربوط: البوت صامت
+    if not await _can_manage_share(context, chat.id, user.id):
+        return
+    is_platform_owner = bool(settings.OWNER_TELEGRAM_ID and user.id == settings.OWNER_TELEGRAM_ID)
+
+    if not context.args:
+        code = await db.create_share_code(chat.id, user.id, group.get("ownerUid") or "")
+        others = await db.bundle_members(chat.id)
+        current = ("\n\nهذا القروب يتشارك الاشتراك حالياً مع:\n" + _titles(others)) if others else ""
+        await message.reply_text(
+            "🔗 عشان تربط قروب ثاني بنفس اشتراك هذا القروب، اكتب داخل القروب الثاني:\n"
+            f"/share {code}\n\n"
+            f"⏳ الكود صالح {LINK_CODE_TTL_MINUTES} دقيقة، ولازم تكتبه أنت بنفسك." + current
+        )
+        return
+
+    status, data = await db.use_share_code(context.args[0], chat.id, user.id, group.get("ownerUid") or "",
+                                           is_platform_owner)
+    if status == db.SHARE_OK:
+        try:
+            await message.delete()
+        except TelegramError:
+            pass
+        members = [group | {"id": chat.id}] + await db.bundle_members(chat.id)
+        await context.bot.send_message(
+            chat.id,
+            "✅ تم ربط الاشتراك. اللي يشترك في أي قروب من هذي القروبات يكتب في الكل باشتراك واحد:\n"
+            + _titles(members),
+            reply_markup=_subscribe_keyboard(context.bot.username, chat.id),
+        )
+        return
+    messages = {
+        db.SHARE_INVALID: "❌ الكود غير صحيح أو مستخدم. اكتب /share في القروب الأول عشان تاخذ كود جديد.",
+        db.SHARE_EXPIRED: f"⌛ انتهت صلاحية الكود ({LINK_CODE_TTL_MINUTES} دقيقة). اكتب /share في القروب الأول من جديد.",
+        db.SHARE_SAME: "ℹ️ هذا نفس القروب اللي أخذت منه الكود. اكتب الكود في قروب ثاني.",
+        db.SHARE_NOT_ALLOWED: "⛔ الكود لازم يكتبه نفس الشخص اللي طلبه.",
+        db.SHARE_OTHER_OWNER: "⛔ القروبين تابعين لحسابين مختلفين، فما يمدي يكون لهم اشتراك واحد. تواصل مع الدعم @"
+                              + settings.SUPPORT_USERNAME,
+        db.SHARE_NOT_LINKED: "❌ القروب الأول ما عاد مربوط بالبوت.",
+    }
+    await message.reply_text(messages.get(status, "حدث خطأ غير متوقع، حاول مرة أخرى."))
+
+
+async def unshare_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    chat = update.effective_chat
+    user = update.effective_user
+    message = update.effective_message
+    if chat is None or user is None or message is None or chat.type == ChatType.PRIVATE:
+        return
+    if await db.get_linked_group(chat.id) is None or not await _can_manage_share(context, chat.id, user.id):
+        return
+    if await db.leave_bundle(chat.id):
+        await message.reply_text("✅ فصلت هذا القروب عن الاشتراك المشترك. من الحين يحتاج اشتراك خاص فيه.")
+    else:
+        await message.reply_text("ℹ️ هذا القروب مو مربوط باشتراك مشترك مع أي قروب.")
+
+
+# ---------------------------------------------------------------------------
 # 2) /start في الخاص
 # ---------------------------------------------------------------------------
 
@@ -268,6 +364,12 @@ async def mysubs_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         else:
             left = f"حتى {_fmt_date(s.get('endDate'))}"
         lines.append(f"• {s.get('groupTitle', '')} — {s.get('planName', '')} — {left}")
+        try:
+            shared = await db.bundle_members(int(s.get("groupId") or 0))
+        except Exception:
+            shared = []
+        if shared:
+            lines.append("   يشمل بعد: " + "، ".join(g.get("title") or str(g["id"]) for g in shared))
     await update.effective_message.reply_text("\n".join(lines))
 
 
@@ -953,6 +1055,8 @@ def register_handlers(application: Application) -> None:
     application.add_handler(CommandHandler("start", start_command))
     application.add_handler(CommandHandler("mysubs", mysubs_command))
     application.add_handler(CommandHandler("link", link_command))
+    application.add_handler(CommandHandler("share", share_command))
+    application.add_handler(CommandHandler("unshare", unshare_command))
     application.add_handler(CallbackQueryHandler(choose_plan_callback, pattern=r"^plan\|"))
     application.add_handler(CallbackQueryHandler(choose_group_callback, pattern=r"^grp\|"))
     application.add_handler(ChatMemberHandler(my_chat_member_update, ChatMemberHandler.MY_CHAT_MEMBER))
