@@ -371,6 +371,15 @@ async def main():
     n = len(log); await feed(grp_msg(G2, 82, "اعلان")); print("GROUP non-sub notice (0):", len(sent_to(G2, n)))
     FAKE[(83, G2)] = [{"status": "active", "endDate": future}]
     n = len(log); await feed(grp_msg(G2, 83, "اعلان")); print("GROUP sub notice (1):", len(sent_to(G2, n)))
+    # الاشتراك المشترك: مشترك في قروب ثاني مربوط بقروب النشر باشتراك واحد
+    OTHER = -100777
+    FAKE[(85, OTHER)] = [{"status": "active", "endDate": future}]
+    n = len(log); await feed(msg_update(85, "🏠 أضف عقارك"))
+    print("SHARED sub before link (blocked):", texts(sent_to(85, n))[-1][:30].replace("\n", " "))
+    subscription._fake_bundles = {G2: [G2, OTHER]}; subscription._cache.clear()
+    n = len(log); await feed(msg_update(85, "🏠 أضف عقارك"))
+    print("SHARED sub after link (allowed):", texts(sent_to(85, n))[-1][:30].replace("\n", " "))
+    subscription._fake_bundles = None; subscription._cache.clear()
     # فشل الاتصال بـ Firestore
     def broken(uid, gid): raise RuntimeError("down")
     subscription._fake_fetch = broken; subscription._cache.clear()

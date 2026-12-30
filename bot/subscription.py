@@ -112,6 +112,55 @@ async def groups() -> list[int]:
     return ids or ([config.group_chat_id] if config.group_chat_id else [])
 
 
+# الاشتراك المشترك في Cloud: القروبات اللي لها نفس bundleId تتشارك الاشتراك،
+# فالمشترك في أي قروب منها يقدر يضيف إعلان هنا بعد.
+_bundle_cache: dict[int, tuple[float, list[int]]] = {}
+_fake_bundles = None  # للاختبار: {group_id: [قروبات الربط المشترك]}
+
+
+def _bundle_sync(group_id: int) -> list[int]:
+    from google.cloud.firestore_v1.base_query import FieldFilter
+    client = _db()
+    if client is None:
+        return [group_id]
+    snap = client.collection("groups").document(str(group_id)).get(timeout=10)
+    bundle = (snap.to_dict() or {}).get("bundleId") if snap.exists else None
+    ids = [group_id]
+    if bundle:
+        for d in client.collection("groups").where(filter=FieldFilter("bundleId", "==", bundle)).stream(timeout=10):
+            try:
+                gid = int((d.to_dict() or {}).get("chatId") or d.id)
+            except (TypeError, ValueError):
+                continue
+            if gid not in ids:
+                ids.append(gid)
+    return ids
+
+
+async def check_groups() -> list[int]:
+    """قروبات النشر + كل قروب يتشارك معها الاشتراك في Cloud"""
+    out: list[int] = []
+    now = time.monotonic()
+    for gid in await groups():
+        if _fake_bundles is not None or _fake_fetch is not None:
+            ids = (_fake_bundles or {}).get(gid, [gid])
+        else:
+            cached = _bundle_cache.get(gid)
+            if cached and now - cached[0] < _CACHE_TTL:
+                ids = cached[1]
+            else:
+                try:
+                    ids = await asyncio.wait_for(asyncio.to_thread(_bundle_sync, gid), 15)
+                except Exception as e:  # ما نوقف التحقق بسبب الربط المشترك
+                    log.warning("bundle lookup failed: %s", e)
+                    ids = [gid]
+                _bundle_cache[gid] = (now, ids)
+        for i in ids:
+            if i not in out:
+                out.append(i)
+    return out
+
+
 class CheckFailed(Exception):
     pass
 
@@ -121,7 +170,7 @@ async def status(user_id: int) -> str:
     if not enabled() or is_admin(user_id):
         return "off"
     now = time.monotonic()
-    gids = await groups()
+    gids = await check_groups()
     for gid in gids:
         if now - _cache.get((user_id, gid), -1e9) < _CACHE_TTL:
             return "time"
@@ -147,7 +196,7 @@ async def consume_ad(user_id: int) -> bool:
     try:
         if await status(user_id) == "time":
             return True
-        for gid in await groups():
+        for gid in await check_groups():
             subs = sorted((s for s in await _subs(user_id, gid) if _ads_left(s[1]) > 0),
                           key=lambda s: s[1].get("paidAt") or s[1].get("startDate") or _now())
             for ref, d in subs:
