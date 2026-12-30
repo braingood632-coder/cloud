@@ -1091,3 +1091,15 @@ async def test_multi_group_link_code():
     ctx = make_ctx(["LONGER23"], admins)
     await bot_handlers.link_command(make_update(ADMIN_TG, chat_id=-100700005), ctx)
     assert "تم ربط القروب بنجاح" in ctx.bot.send_message.call_args.args[1]
+
+
+def test_notice_targets_follow_bundle():
+    import datetime as _dt
+    bh = bot_handlers
+    now = _dt.datetime(2026, 12, 30, tzinfo=_dt.timezone.utc)
+    groups = [{"id": "1", "bundleId": "bA"}, {"id": "2", "bundleId": "bA"}, {"id": "3"},
+              {"id": "4", "bundleId": "bB"}]
+    assert bh._notice_targets({"groups": "all"}, groups, now) == {"1", "2", "3", "4"}
+    assert bh._notice_targets({"groups": ["1"]}, groups, now) == {"1", "2"}
+    assert bh._notice_targets({"groups": ["3"]}, groups, now) == {"3"}
+    assert bh._notice_targets({"groups": []}, groups, now) == set()

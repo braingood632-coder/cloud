@@ -732,7 +732,7 @@ def _version_of(value) -> str:
 
 
 async def _notice_groups() -> list[dict]:
-    if time.monotonic() - _notice_groups_cache["at"] > NOTICE_GROUPS_TTL:
+    if not _notice_groups_cache["at"] or time.monotonic() - _notice_groups_cache["at"] > NOTICE_GROUPS_TTL:
         _notice_groups_cache["groups"] = await db.list_active_groups()
         _notice_groups_cache["at"] = time.monotonic()
     return _notice_groups_cache["groups"]
@@ -745,12 +745,18 @@ def _notice_targets(notice: dict, groups: list[dict], now: dt.datetime) -> set[s
     if until and now >= until:
         return set()
     wanted = notice.get("groups", "all")
+    picked = None
+    if wanted != "all":
+        picked = {str(x) for x in (wanted or [])}
+        # القروبات المربوطة مع قروب مختار تاخذ نفس التنبيه
+        bundles = {g.get("bundleId") for g in groups if str(g["id"]) in picked and g.get("bundleId")}
+        picked |= {str(g["id"]) for g in groups if g.get("bundleId") and g.get("bundleId") in bundles}
     out = set()
     for g in groups:
         gid = str(g["id"])
         if g.get("subscriptionsPaused") or not g.get("remindersEnabled", True):
             continue
-        if wanted != "all" and gid not in {str(x) for x in (wanted or [])}:
+        if picked is not None and gid not in picked:
             continue
         out.add(gid)
     return out
